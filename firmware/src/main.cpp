@@ -1,7 +1,9 @@
 // USB display firmware for the Waveshare ESP32-S3-LCD-1.47B.
 //
-// Shows either pixels sent by the host over USB serial (see tinydisplay.py) or a liquid that
-// follows the motion sensor. It starts with the liquid, so it also works without a host.
+// Shows either pixels sent by the host over USB serial (see tinydisplay.py) or something of its
+// own: a scrolling message, or a simulation that follows the motion sensor, which is a liquid or a
+// stick figure trying to stand up straight. The host can have this setup saved in flash, and the
+// display then comes back with it whenever it gets power, with or without a host.
 //
 // Packet, little-endian:
 //   "TDSP" | cmd u8 | arg u8 | x y w h u16 | payload_len u32 | payload_crc32 u32 | payload
@@ -18,6 +20,9 @@
 
 #include "imu.h"
 #include "liquid.h"
+#include "marquee.h"
+#include "stickman.h"
+#include "store.h"
 
 static constexpr int WIDTH = 172, HEIGHT = 320;
 static constexpr size_t FRAME_BYTES = WIDTH * HEIGHT * 2;
@@ -96,22 +101,52 @@ enum Cmd : uint8_t {
   ZLIB = 2,       // the same, compressed
   BACKLIGHT = 3,  // arg: brightness
   LIQUID = 4,     // payload: red, green, blue, level in percent
-  SNAPSHOT = 5,   // reply line is followed by the liquid at half size, big-endian RGB565
+  SNAPSHOT = 5,   // reply line is followed by what the board draws at half size, big-endian RGB565
+  STICKMAN = 6,   // payload: red, green, blue, number of flying objects
+  MARQUEE = 7,    // payload: message, see marquee.h
+  SPEED = 8,      // payload: pixels per second the message moves, u16
+  SAVE = 9,       // remember all of this except pixels from the host
 };
 
 static Display lcd;
 static uint8_t *rx, *pixels;
-static tinfl_decompressor inflator;
+static uint8_t *messages[2];  // the marquee's message, and room to receive the next
+static int message = 0;       // which of them is in use
+static size_t messageLen = 0;
+static uint32_t messageCrc = 0;
 
-static SemaphoreHandle_t lock;  // guards the display, the palette and the front field
-static SemaphoreHandle_t fieldReady, fieldDrawn;
-static volatile bool showLiquid = true;
-// Timing of the liquid; the counters start over whenever the host asks for them.
+enum class Show : uint8_t { HOST, LIQUID, STICKMAN, MARQUEE };  // stored in flash
+
+// What simulateTask hands over to be drawn. The pixels are made on the way to the display, except
+// those of the stick figure: that takes too long when everything lies in a heap.
+struct Frame {
+  Show kind;
+  union {
+    liquid::Field field;
+    const uint16_t *painted;
+    marquee::View view;
+  };
+  Frame() : kind(Show::LIQUID), field() {}
+};
+
+static SemaphoreHandle_t lock;  // guards the display, the colours and the front frame
+static SemaphoreHandle_t frameReady, frameDrawn;
+static volatile Show show = Show::LIQUID;
+static volatile bool newMessage = false;  // asks simulateTask to switch to messages[message]
+static store::Config config, stored;
+static bool isStored = false;  // whether flash holds what stored says
+// Timing of what the board draws; the counters start over whenever the host asks for them.
 static volatile uint32_t frames, lateFrames, slowestUs, frameUs, workUs, countedFrom;
+static volatile uint32_t drawUs;  // workUs and drawUs are the longest it took to prepare and to draw a frame;
+                                  // both must stay below one refresh, 16.9 ms
 static Imu imu;
-static liquid::Simulation simulation;
-static liquid::Field fields[2], *front = &fields[0], *back = &fields[1];
+static liquid::Simulation water;
 static liquid::Palette palette;
+static stickman::Simulation figure;
+static stickman::Painter painter;
+static uint16_t *paintings[2];
+static marquee::Strip strip;
+static Frame buffers[2], *front = &buffers[0], *back = &buffers[1];
 
 // The USB FIFO is polled directly. Unread data makes the hardware hold off the
 // host, whereas the interrupt-driven drivers drop bytes when their queue fills.
@@ -167,6 +202,18 @@ static bool findMagic(char *magic) {
   return memcmp(magic, "TDSP", 4) == 0;
 }
 
+static tinfl_status inflate(tinfl_decompressor &state, const uint8_t *in, size_t inLen, uint8_t *out, size_t &outLen) {
+  tinfl_init(&state);
+  return tinfl_decompress(&state, in, &inLen, out, out, &outLen,
+                          TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+}
+
+bool marquee::unpack(const uint8_t *in, size_t inLen, uint8_t *out, size_t outLen) {
+  static tinfl_decompressor state;  // only simulateTask gets here, and setup() before it exists
+  size_t got = outLen;
+  return inflate(state, in, inLen, out, got) == TINFL_STATUS_DONE && got == outLen;
+}
+
 static void draw(const Header &h) {
   const size_t want = (size_t)h.w * h.h * 2;
   if (!h.w || !h.h || h.x + h.w > WIDTH || h.y + h.h > HEIGHT) {
@@ -176,10 +223,9 @@ static void draw(const Header &h) {
   const uint8_t *src = rx;
   size_t got = h.len;
   if (h.cmd == ZLIB) {
-    size_t inLen = h.len, outLen = want;
-    tinfl_init(&inflator);
-    tinfl_status st = tinfl_decompress(&inflator, rx, &inLen, pixels, pixels, &outLen,
-                                       TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+    static tinfl_decompressor state;
+    size_t outLen = want;
+    const tinfl_status st = inflate(state, rx, h.len, pixels, outLen);
     if (st != TINFL_STATUS_DONE) {
       reply("TDSP ERR inflate %d\n", (int)st);
       return;
@@ -191,28 +237,115 @@ static void draw(const Header &h) {
     reply("TDSP ERR size\n");
     return;
   }
-  showLiquid = false;
+  show = Show::HOST;
   xSemaphoreTake(lock, portMAX_DELAY);
   lcd.pushImage(h.x, h.y, h.w, h.h, reinterpret_cast<const lgfx::rgb565_t *>(src));
   xSemaphoreGive(lock);
   reply("TDSP OK\n");
 }
 
-static void startLiquid(const uint8_t *settings) {
+// Pass the config on to whatever uses it, and show what it says.
+static void applyConfig() {
+  const uint8_t *l = config.liquid, *s = config.stickman;
   xSemaphoreTake(lock, portMAX_DELAY);
-  palette.set(settings[0], settings[1], settings[2], true);
-  simulation.setLevel(settings[3]);
+  palette.set(l[0], l[1], l[2], true);
+  water.setLevel(l[3]);
+  painter.set(s[0], s[1], s[2], true);
+  figure.setThings(s[3]);
+  strip.setSpeed(config.speed);
   xSemaphoreGive(lock);
-  showLiquid = true;
+  show = (Show)config.show;
+}
+
+static void startMarquee(const Header &h) {
+  if (!marquee::Strip::valid(messages[!message], h.len)) {
+    reply("TDSP ERR message\n");
+    return;
+  }
+  message = !message;
+  messageLen = h.len;
+  messageCrc = h.crc;
+  newMessage = true;
+  config.show = (uint8_t)Show::MARQUEE;
+  applyConfig();
+  while (newMessage) delay(1);  // the old message is in use until then
+  reply("TDSP OK\n");
+}
+
+static bool isSaved() {
+  return isStored && config == stored &&
+         (config.show != (uint8_t)Show::MARQUEE || store::holdsMessage(messageLen, messageCrc));
+}
+
+static void save() {
+  bool ok = true;
+  if (!isSaved()) {
+    // Everything stops while flash is written, so do it between two frames.
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (config.show == (uint8_t)Show::MARQUEE && !store::holdsMessage(messageLen, messageCrc))
+      ok = store::saveMessage(messages[message], messageLen, messageCrc, [] {
+        xSemaphoreGive(lock);
+        delay(20);
+        xSemaphoreTake(lock, portMAX_DELAY);
+      });
+    if (ok && !(isStored && config == stored)) ok = isStored = store::save(config);
+    if (ok) stored = config;
+    xSemaphoreGive(lock);
+  }
+  reply(ok ? "TDSP OK\n" : "TDSP ERR flash\n");
+}
+
+// Read the saved setup. Runs before the tasks exist.
+static void restore() {
+  config.show = (uint8_t)Show::LIQUID;
+  config.brightness = 200;
+  const uint8_t liquid[] = {0x1e, 0x90, 0xff, 40}, stickman[] = {0xf4, 0xf1, 0xe8, 5};
+  memcpy(config.liquid, liquid, 4);
+  memcpy(config.stickman, stickman, 4);
+  config.speed = 90;
+  isStored = store::load(config);
+  stored = config;
+  if (config.show == (uint8_t)Show::MARQUEE) {
+    messageLen = store::loadMessage(messages[message], marquee::MAX_BYTES);
+    if (marquee::Strip::valid(messages[message], messageLen)) {
+      messageCrc = esp_rom_crc32_le(0, messages[message], messageLen);
+      strip.setSpeed(config.speed);
+      strip.open(messages[message]);
+    } else {
+      config.show = (uint8_t)Show::LIQUID;
+    }
+  }
+  if (config.show == (uint8_t)Show::HOST || config.show > (uint8_t)Show::MARQUEE) config.show = (uint8_t)Show::LIQUID;
+}
+
+static void copyRows(const uint16_t *from, int y0, int y1, int step, uint16_t *out) {
+  if (step == 1) {
+    memcpy(out, from + y0 * WIDTH, (y1 - y0) * WIDTH * 2);
+    return;
+  }
+  for (int y = y0; y < y1; y += step)
+    for (int x = 0; x < WIDTH; x += step) *out++ = from[y * WIDTH + x];
+}
+
+static void render(const Frame &f, int y0, int y1, int step, uint16_t *out) {
+  if (f.kind == Show::MARQUEE) strip.render(f.view, y0, y1, step, out);
+  else if (f.kind == Show::STICKMAN) copyRows(f.painted, y0, y1, step, out);
+  else palette.render(f.field, y0, y1, step, out);
 }
 
 static void sendSnapshot() {
   constexpr size_t bytes = (WIDTH / 2) * (HEIGHT / 2) * 2;
-  static liquid::Field copy;
+  static Frame copy;
   xSemaphoreTake(lock, portMAX_DELAY);
   copy = *front;
   xSemaphoreGive(lock);
-  palette.render(copy, 0, HEIGHT, 2, (uint16_t *)pixels);
+  render(copy, 0, HEIGHT, 2, (uint16_t *)pixels);
+  // Chromium's serial port on macOS loses bytes that are 0xFF. Make red or blue one step darker
+  // where that avoids them.
+  for (size_t i = 0; i < bytes; i += 2) {
+    if (pixels[i] == 0xFF) pixels[i] = 0xF7;
+    if (pixels[i + 1] == 0xFF) pixels[i + 1] = 0xFE;
+  }
   reply("TDSP OK %u\n", (unsigned)bytes);
   send(pixels, bytes);
 }
@@ -246,42 +379,79 @@ static void lockForRefresh() {
   }
 }
 
-static void drawLiquid() {
+static void drawFrame() {
   constexpr int ROWS = 64;  // one strip is drawn while the other is on its way to the display
   DMA_ATTR static uint16_t strips[2][WIDTH * ROWS];
-  palette.render(*front, 0, ROWS, 1, strips[0]);
+  uint32_t start = micros();
+  render(*front, 0, ROWS, 1, strips[0]);
+  const uint32_t first = micros() - start;
   lockForRefresh();
-  if (!showLiquid) {  // the host has just taken over
+  start = micros();
+  if (show == Show::HOST) {  // it has just taken over
     xSemaphoreGive(lock);
     return;
   }
   int which = 0;
   lcd.startWrite();
   for (int y = 0; y < HEIGHT; y += ROWS, which ^= 1) {
-    if (y) palette.render(*front, y, y + ROWS, 1, strips[which]);
+    if (y) render(*front, y, y + ROWS, 1, strips[which]);
     while (lcd.dmaBusy()) {}
     lcd.pushImageDMA(0, y, WIDTH, ROWS, reinterpret_cast<const lgfx::swap565_t *>(strips[which]));
   }
   while (lcd.dmaBusy()) vTaskDelay(1);
   lcd.endWrite();
   xSemaphoreGive(lock);
+  const uint32_t took = first + micros() - start;
+  if (took > drawUs) drawUs = took;
 }
 
-// Draws each finished field while simulateTask is already working on the next one.
+// Draws each finished frame while simulateTask is already working on the next one.
 static void drawTask(void *) {
   for (;;) {
-    xSemaphoreTake(fieldReady, portMAX_DELAY);
-    drawLiquid();
+    xSemaphoreTake(frameReady, portMAX_DELAY);
+    drawFrame();
     if (frameUs > slowestUs) slowestUs = frameUs;
     if (frameUs > 25000) lateFrames++;
     frames++;
-    xSemaphoreGive(fieldDrawn);
+    xSemaphoreGive(frameDrawn);
   }
+}
+
+// Kept apart from each other: merged into one function, the compiler makes the liquid 10% slower.
+static __attribute__((noinline)) void stepLiquid(float dt, float gx, float gy) {
+  water.step(dt, gx, gy);
+  water.draw(back->field);
+}
+
+static __attribute__((noinline)) void stepStickman(float dt, float gx, float gy) {
+  static stickman::Scene scene;
+  uint16_t *const pixels = paintings[back - buffers];
+  figure.step(dt, gx, gy);
+  figure.draw(scene);
+  // Painting goes back and forth over the pixels, so do it in fast memory, a strip at a time.
+  constexpr int ROWS = 32;
+  static uint16_t strip[WIDTH * ROWS] __attribute__((aligned(4)));
+  for (int y = 0; y < HEIGHT; y += ROWS) {
+    painter.render(scene, y, y + ROWS, 1, strip);
+    memcpy(pixels + y * WIDTH, strip, sizeof strip);
+  }
+  back->painted = pixels;
+}
+
+static __attribute__((noinline)) void stepMarquee(float dt) {
+  if (newMessage) {
+    xSemaphoreTake(frameDrawn, portMAX_DELAY);  // the old message may still be being drawn
+    strip.open(messages[message]);
+    xSemaphoreGive(frameDrawn);
+    newMessage = false;
+  }
+  back->view = strip.step(dt);
 }
 
 static void simulateTask(void *) {
   for (;;) {
-    if (!showLiquid) {
+    const Show now = show;
+    if (now == Show::HOST) {
       vTaskDelay(20);
       continue;
     }
@@ -290,35 +460,47 @@ static void simulateTask(void *) {
     if (imu.ok()) imu.pull(gx, gy);
     // Every frame is on screen for a whole number of refreshes, so step by exactly that.
     // Following the clock instead would make the motion jitter.
-    simulation.step((frameUs > 25000 ? 2 : 1) / 59.2f, gx, gy);
-    simulation.draw(*back);
-    workUs = micros() - start;
+    const float dt = (frameUs > 25000 ? 2 : 1) / 59.2f;
+    back->kind = now;
+    if (now == Show::MARQUEE) stepMarquee(dt);
+    else if (now == Show::STICKMAN) stepStickman(dt, gx, gy);
+    else stepLiquid(dt, gx, gy);
+    const uint32_t took = micros() - start;
+    if (took > workUs) workUs = took;
 
-    xSemaphoreTake(fieldDrawn, portMAX_DELAY);  // this wait also lets the idle task run
+    xSemaphoreTake(frameDrawn, portMAX_DELAY);  // this wait also lets the idle task run
     xSemaphoreTake(lock, portMAX_DELAY);
     std::swap(front, back);
     xSemaphoreGive(lock);
-    xSemaphoreGive(fieldReady);
+    xSemaphoreGive(frameReady);
   }
 }
 
 void setup() {
   rx = (uint8_t *)ps_malloc(FRAME_BYTES);
   pixels = (uint8_t *)ps_malloc(FRAME_BYTES);
+  for (uint8_t *&m : messages) m = (uint8_t *)ps_malloc(marquee::MAX_BYTES);
+  for (uint16_t *&p : paintings) p = (uint16_t *)ps_malloc(FRAME_BYTES);
+  auto *slots = (uint8_t *)ps_malloc(marquee::Strip::SLOTS * marquee::Strip::SLOT_BYTES);
   usb_serial_jtag_ll_disable_intr_mask(USB_SERIAL_JTAG_LL_INTR_MASK);
 
   lcd.init();
-  lcd.setBrightness(200);
   lcd.fillScreen(TFT_BLACK);
-  if (!rx || !pixels) lcd.drawString("no PSRAM", 10, 10);
+  if (!rx || !pixels || !messages[0] || !messages[1] || !paintings[0] || !paintings[1] || !slots) {
+    lcd.setBrightness(200);
+    lcd.drawString("no PSRAM", 10, 10);
+    for (;;) delay(1000);
+  }
 
   imu.begin();
   lock = xSemaphoreCreateMutex();
-  const uint8_t settings[] = {0x1e, 0x90, 0xff, 40};
-  startLiquid(settings);
-  fieldReady = xSemaphoreCreateBinary();
-  fieldDrawn = xSemaphoreCreateBinary();
-  xSemaphoreGive(fieldDrawn);
+  strip.begin(slots);
+  restore();
+  lcd.setBrightness(config.brightness);
+  applyConfig();
+  frameReady = xSemaphoreCreateBinary();
+  frameDrawn = xSemaphoreCreateBinary();
+  xSemaphoreGive(frameDrawn);
   xTaskCreatePinnedToCore(simulateTask, "simulate", 8192, nullptr, 1, nullptr, 0);
   // Shares core 1 with loop() and goes first, as a late strip would tear. It leaves loop()
   // the time it spends waiting for the refresh.
@@ -331,48 +513,74 @@ void loop() {
   if (!readExact(&h.cmd, sizeof h - 4, 500)) return;
   memset(h.magic, 0, 4);
 
-  if (h.len > FRAME_BYTES || !rx || !pixels) {
+  uint8_t *const payload = h.cmd == MARQUEE ? messages[!message] : rx;
+  if (h.len > (h.cmd == MARQUEE ? marquee::MAX_BYTES : FRAME_BYTES)) {
     reply("TDSP ERR length\n");
     return;
   }
-  if (!readExact(rx, h.len, 500)) {
+  if (!readExact(payload, h.len, 500)) {
     reply("TDSP ERR timeout\n");
     return;
   }
-  if (esp_rom_crc32_le(0, rx, h.len) != h.crc) {
+  if (esp_rom_crc32_le(0, payload, h.len) != h.crc) {
     reply("TDSP ERR crc\n");
     return;
   }
 
   switch (h.cmd) {
-    case INFO:
-      if (!showLiquid && imu.ok()) {  // otherwise simulateTask keeps the reading fresh
+    case INFO: {
+      if (show == Show::HOST && imu.ok()) {  // otherwise simulateTask keeps the reading fresh
         float gx, gy;
         imu.pull(gx, gy);
       }
-      reply("TDSP OK %d %d uptime_ms=%lu showing=%s liquid_fps=%.1f late=%u slowest_ms=%.1f work_ms=%.1f "
-            "imu=%.2f,%.2f,%.2f\n",
-            WIDTH, HEIGHT, (unsigned long)millis(), showLiquid ? "liquid" : "host",
+      static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee"};
+      reply("TDSP OK %d %d uptime_ms=%lu showing=%s fps=%.1f late=%u slowest_ms=%.1f work_ms=%.1f draw_ms=%.1f "
+            "imu=%.2f,%.2f,%.2f saved=%d\n",
+            WIDTH, HEIGHT, (unsigned long)millis(), NAMES[(int)show],
             frames * 1e6f / (micros() - countedFrom), (unsigned)lateFrames, slowestUs / 1000.0f, workUs / 1000.0f,
-            imu.x, imu.y, imu.z);
-      frames = lateFrames = slowestUs = 0;
+            drawUs / 1000.0f, imu.x, imu.y, imu.z, isSaved());
+      frames = lateFrames = slowestUs = workUs = drawUs = 0;
       countedFrom = micros();
       break;
+    }
     case RAW:
     case ZLIB:
       draw(h);
       break;
     case BACKLIGHT:
+      config.brightness = h.arg;
       lcd.setBrightness(h.arg);
       reply("TDSP OK\n");
       break;
     case LIQUID:
+    case STICKMAN:
       if (h.len != 4) {
         reply("TDSP ERR size\n");
         break;
       }
-      startLiquid(rx);
+      memcpy(h.cmd == LIQUID ? config.liquid : config.stickman, rx, 4);
+      config.show = (uint8_t)(h.cmd == LIQUID ? Show::LIQUID : Show::STICKMAN);
+      applyConfig();
       reply("TDSP OK\n");
+      break;
+    case MARQUEE:
+      startMarquee(h);
+      break;
+    case SPEED:
+      if (h.len != 2) {
+        reply("TDSP ERR size\n");
+        break;
+      }
+      memcpy(&config.speed, rx, 2);
+      strip.setSpeed(config.speed);
+      if (!config.speed && show == Show::MARQUEE) {  // open it again, so that it rests at its beginning
+        newMessage = true;
+        while (newMessage) delay(1);
+      }
+      reply("TDSP OK\n");
+      break;
+    case SAVE:
+      save();
       break;
     case SNAPSHOT:
       sendSnapshot();

@@ -32,32 +32,29 @@ def emoji_image(char, height):
     return image.resize((height, height), Image.LANCZOS)
 
 
-class Marquee:
-    def __init__(self, text, size, points, color, background):
-        self.size = width, height = size
-        font = bold_font(points)
-        text = " ".join(text.split())
+def marquee_image(text, size, points, color, background):
+    """The text as one long image that can follow on itself, for a canvas of this size."""
+    width, height = size
+    font = bold_font(points)
+    text = " ".join(text.split())
 
-        pieces, x = [], 0
-        for i, part in enumerate(EMOJI.split(text)):
-            emoji = emoji_image(part, round(points * 1.05)) if i % 2 else None
-            part = part.replace("\uFE0F", "").replace("\u200D", "")
-            if part:
-                pieces.append((x, part, emoji))
-                x += emoji.width if emoji else round(font.getlength(part))
+    pieces, x = [], 0
+    for i, part in enumerate(EMOJI.split(text)):
+        emoji = emoji_image(part, round(points * 1.05)) if i % 2 else None
+        part = part.replace("\uFE0F", "").replace("\u200D", "")
+        if part:
+            pieces.append((x, part, emoji))
+            x += emoji.width if emoji else round(font.getlength(part))
 
-        # Repeat after a gap, but never show the same text twice at once unless it is long.
-        self.period = max(x + points, width)
-        self._strip = Image.new("RGB", (self.period + width, height), ImageColor.getrgb(background))
-        draw = ImageDraw.Draw(self._strip)
-        baseline = height / 2 - font.getbbox("H", anchor="ls")[1] / 2
-        for start in (0, self.period):
-            for x, part, emoji in pieces:
-                if emoji:
-                    self._strip.paste(emoji, (start + x, (height - emoji.height) // 2), emoji)
-                else:
-                    draw.text((start + x, baseline), part, font=font, fill=color, anchor="ls")
-
-    def frame(self, offset):
-        x = int(offset) % self.period
-        return self._strip.crop((x, 0, x + self.size[0], self.size[1]))
+    # Leave a gap before it repeats, and never show the same text twice at once unless it is long.
+    length = max(x + points, width)
+    length = -(-length // tinydisplay.BLOCK) * tinydisplay.BLOCK
+    image = Image.new("RGB", (length, height), ImageColor.getrgb(background))
+    draw = ImageDraw.Draw(image)
+    baseline = height / 2 - font.getbbox("H", anchor="ls")[1] / 2
+    for x, part, emoji in pieces:
+        if emoji:
+            image.paste(emoji, (x, (height - emoji.height) // 2), emoji)
+        else:
+            draw.text((x, baseline), part, font=font, fill=color, anchor="ls")
+    return image

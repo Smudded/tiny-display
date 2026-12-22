@@ -1,18 +1,24 @@
 # tiny-display
 
 Uses a Waveshare ESP32-S3-LCD-1.47B (172x320, ST7789) as a small USB display.
-`firmware/` runs on the board and draws what it receives, or a liquid simulation; `tinydisplay.py` runs on the computer.
+`firmware/` runs on the board and draws what it receives, or runs a simulation by itself; `tinydisplay.py` runs on the computer.
 
-## Web page
+## App
+
+A Mac app for editing what the display shows: a scrolling marquee, a liquid, or a stick figure trying to stand up
+straight. Plug the display in and change things; the app says when they are saved and it is safe to unplug.
+The display runs all of this by itself, and comes back with it whenever it gets power, from a computer or a charger.
 
 ```sh
-.venv/bin/python web.py    # then open http://localhost:8765
+cd app
+npm install && npx install-electron
+npm start            # try it
+npm run package      # makes "app/dist/Tiny Display-darwin-arm64/Tiny Display.app"; move it to Applications
 ```
 
-Switches between a scrolling marquee and a liquid that follows how you tilt the board, with a live preview.
-The marquee runs only while `web.py` does. The liquid runs on the board, which also starts with it when powered up.
-Settings are kept in `settings.json`. The page is reachable only from this computer.
-`web.py` holds the display while it runs, so stop it before using the commands below.
+With "Open this window when the display is plugged in" switched on, the app starts at login and waits in the menu bar.
+It keeps its settings in `~/Library/Application Support/Tiny Display`, and passes them on to the display whenever it
+connects. While its window is open it holds the display, so close it before using the commands below or flashing.
 
 ## Command line
 
@@ -21,9 +27,13 @@ Settings are kept in `settings.json`. The page is reachable only from this compu
 .venv/bin/python tinydisplay.py --rotate 90 text "hello"
 .venv/bin/python tinydisplay.py image photo.jpg         # also animated GIFs
 .venv/bin/python tinydisplay.py clock
+.venv/bin/python tinydisplay.py --rotate 90 marquee "hello" --speed 120
 .venv/bin/python tinydisplay.py liquid --color "#ff5a1f" --level 50
+.venv/bin/python tinydisplay.py stickman --objects 8
 .venv/bin/python tinydisplay.py brightness 50
 ```
+
+The last four are saved on the display. The others need the computer, and are gone when the power is.
 
 From Python:
 

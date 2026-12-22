@@ -12,18 +12,34 @@ import sys
 import time
 import zlib
 
+try:
+    import fcntl
+    import termios
+except ImportError:  # Windows, where a port always has one user
+    termios = None
+
 import numpy as np
 import serial
 from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps, ImageSequence
 from serial.tools import list_ports
 
 WIDTH, HEIGHT = 172, 320
-INFO, RAW, ZLIB, BACKLIGHT, LIQUID, SNAPSHOT = range(6)
+INFO, RAW, ZLIB, BACKLIGHT, LIQUID, SNAPSHOT, STICKMAN, MARQUEE, SPEED, SAVE = range(10)
+BLOCK, MAX_MESSAGE = 64, 3_000_000  # as in marquee.h
 USB_ID = (0x303A, 0x1001)  # Espressif USB serial/JTAG
 
 
 class DisplayError(RuntimeError):
     pass
+
+
+class TooLong(ValueError):
+    pass
+
+
+def rgb565(image):
+    rgb = np.asarray(image.convert("RGB")).astype(np.uint16)
+    return (rgb[..., 0] >> 3) << 11 | (rgb[..., 1] >> 2) << 5 | rgb[..., 2] >> 3
 
 
 def canvas_size(rotation):
@@ -41,9 +57,11 @@ class TinyDisplay:
         port = port or self._find_port()
         try:
             self._serial = serial.Serial(port, 115200, timeout=0.5, write_timeout=5, exclusive=True)
+            if termios:  # the above keeps out only programs that ask; this keeps out all of them
+                fcntl.ioctl(self._serial.fd, termios.TIOCEXCL)
         except serial.SerialException as e:
-            if e.errno == errno.EAGAIN:
-                raise DisplayError("the display is in use by another program (is web.py running?)") from None
+            if e.errno in (errno.EAGAIN, errno.EBUSY):
+                raise DisplayError("the display is in use by another program (is the Tiny Display app open?)") from None
             raise
         try:
             self._connect()
@@ -76,10 +94,10 @@ class TinyDisplay:
                 time.sleep(0.1)
         raise DisplayError(f"{self._serial.port} did not answer: has the firmware been flashed?")
 
-    def _command(self, cmd, arg=0, rect=(0, 0, 0, 0), payload=b""):
+    def _command(self, cmd, arg=0, rect=(0, 0, 0, 0), payload=b"", timeout=2):
         header = struct.pack("<4sBB4HII", b"TDSP", cmd, arg, *rect, len(payload), zlib.crc32(payload))
         self._serial.write(header + payload)
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             line = self._serial.readline()
             if line.startswith(b"TDSP OK"):
@@ -99,8 +117,38 @@ class TinyDisplay:
         self._last = None
         self._command(LIQUID, payload=bytes((*ImageColor.getrgb(color)[:3], level)))
 
+    def stickman(self, color="#f4f1e8", objects=5):
+        """Switch to the board's stick figure; objects is how many things fly around him, 0 to 8."""
+        self._last = None
+        self._command(STICKMAN, payload=bytes((*ImageColor.getrgb(color)[:3], objects)))
+
+    def marquee(self, strip):
+        """Scroll an image across the display forever, which the board does by itself.
+
+        The image is as high as the canvas, as wide as you like in steps of 64, and follows on itself."""
+        if strip.height != self.size[1] or not strip.width or strip.width % BLOCK:
+            raise ValueError(f"the image must be a multiple of {BLOCK} wide and {self.size[1]} high")
+        pixels = rgb565(strip.rotate(self.rotation, expand=True)).astype(">u2")
+        rows = self.rotation in (90, 270)
+        count = strip.width // BLOCK
+        blocks = [zlib.compress(b.tobytes()) for b in np.split(pixels, count, axis=0 if rows else 1)]
+        ends = np.cumsum([len(b) for b in blocks]).astype("<u4").tobytes()
+        payload = struct.pack("<BBH", rows, self.rotation in (90, 180), count) + ends + b"".join(blocks)
+        if len(payload) > MAX_MESSAGE:
+            raise TooLong("the message is too long at this size")
+        self._last = None
+        self._command(MARQUEE, payload=payload)
+
+    def speed(self, pixels_per_second):
+        """How fast the marquee moves."""
+        self._command(SPEED, payload=struct.pack("<H", pixels_per_second))
+
+    def save(self):
+        """Have the board remember its marquee, liquid or stick figure and the brightness, for when it has no computer."""
+        self._command(SAVE, timeout=60)
+
     def snapshot(self):
-        """The liquid as it is on the display right now, at half size."""
+        """What the board is drawing right now, at half size."""
         size = int(self._command(SNAPSHOT))
         data = self._serial.read(size)
         if len(data) != size:
@@ -116,8 +164,7 @@ class TinyDisplay:
             image = ImageOps.pad(image, self.size, Image.LANCZOS)
         if self.rotation:
             image = image.rotate(self.rotation, expand=True)
-        rgb = np.asarray(image).astype(np.uint16)
-        frame = ((rgb[..., 0] >> 3) << 11 | (rgb[..., 1] >> 2) << 5 | rgb[..., 2] >> 3).astype("<u2")
+        frame = rgb565(image).astype("<u2")
 
         x0, y0, x1, y1 = 0, 0, WIDTH, HEIGHT
         if self._last is not None:
@@ -242,9 +289,18 @@ def main():
     p = sub.add_parser("image", help="show an image or animated GIF")
     p.add_argument("path")
     p.add_argument("--once", action="store_true", help="play a GIF once instead of looping")
-    p = sub.add_parser("liquid", help="show the liquid simulation, which the board runs by itself")
+    p = sub.add_parser("marquee", help="scroll text; this and the next three are remembered without a computer")
+    p.add_argument("text")
+    p.add_argument("--color", default="#ffb000")
+    p.add_argument("--background", default="#000000")
+    p.add_argument("--points", type=int, default=96)
+    p.add_argument("--speed", type=int, default=90, choices=range(0, 301), metavar="0-300")
+    p = sub.add_parser("liquid", help="show the liquid simulation")
     p.add_argument("--color", default="#1e90ff")
     p.add_argument("--level", type=int, default=40, choices=range(0, 71), metavar="0-70")
+    p = sub.add_parser("stickman", help="show a stick figure trying to stand up straight")
+    p.add_argument("--color", default="#f4f1e8")
+    p.add_argument("--objects", type=int, default=5, choices=range(0, 9), metavar="0-8")
     p = sub.add_parser("brightness", help="set the backlight, 0-100")
     p.add_argument("percent", type=int)
     args = parser.parse_args()
@@ -259,8 +315,14 @@ def main():
                 d.show(text_image(d.size, args.text.replace("\\n", "\n")))
             elif args.command == "image":
                 play(d, args.path, not args.once)
+            elif args.command == "marquee":
+                from marquee import marquee_image
+                d.speed(args.speed)
+                d.marquee(marquee_image(args.text, d.size, args.points, args.color, args.background))
             elif args.command == "liquid":
                 d.liquid(args.color, args.level)
+            elif args.command == "stickman":
+                d.stickman(args.color, args.objects)
             elif args.command == "brightness":
                 d.brightness(args.percent)
             elif args.command == "bench":
@@ -269,9 +331,11 @@ def main():
                 while True:
                     d.show(clock_image(d.size))
                     time.sleep(1 - time.time() % 1)
+            if args.command in ("marquee", "liquid", "stickman", "brightness"):
+                d.save()
     except KeyboardInterrupt:
         pass
-    except (DisplayError, OSError) as e:
+    except (DisplayError, TooLong, OSError) as e:
         sys.exit(f"error: {e}")
 
 
