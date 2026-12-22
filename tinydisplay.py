@@ -24,7 +24,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps, ImageSequence
 from serial.tools import list_ports
 
 WIDTH, HEIGHT = 172, 320
-INFO, RAW, ZLIB, BACKLIGHT, LIQUID, SNAPSHOT, STICKMAN, MARQUEE, SPEED, SAVE, SHOW = range(11)
+INFO, RAW, ZLIB, BACKLIGHT, LIQUID, SNAPSHOT, STICKMAN, MARQUEE, SPEED, SAVE, SHOW, MAZE = range(12)
 BLOCK, MAX_MESSAGE = 64, 3_000_000  # as in marquee.h
 USB_ID = (0x303A, 0x1001)  # Espressif USB serial/JTAG
 
@@ -122,6 +122,11 @@ class TinyDisplay:
         self._last = None
         self._command(STICKMAN, payload=bytes((*ImageColor.getrgb(color)[:3], objects)))
 
+    def maze(self, color="#3d8bff", size=2, holes=4):
+        """Switch to the board's marble maze; size is 1 to 5, holes 0 to 12, and color is the marble's."""
+        self._last = None
+        self._command(MAZE, payload=bytes((*ImageColor.getrgb(color)[:3], size, holes)))
+
     def marquee(self, strip):
         """Scroll an image across the display forever, which the board does by itself.
 
@@ -144,7 +149,7 @@ class TinyDisplay:
         self._command(SPEED, payload=struct.pack("<H", pixels_per_second))
 
     def save(self):
-        """Have the board remember its marquee, liquid or stick figure and the brightness, for when it has no computer."""
+        """Have the board remember its own screens and the brightness, for when it has no computer."""
         self._command(SAVE, timeout=60)
 
     def snapshot(self):
@@ -289,7 +294,7 @@ def main():
     p = sub.add_parser("image", help="show an image or animated GIF")
     p.add_argument("path")
     p.add_argument("--once", action="store_true", help="play a GIF once instead of looping")
-    p = sub.add_parser("marquee", help="scroll text; this and the next three are remembered without a computer")
+    p = sub.add_parser("marquee", help="scroll text; this and the next four are remembered without a computer")
     p.add_argument("text")
     p.add_argument("--color", default="#ffb000")
     p.add_argument("--background", default="#000000")
@@ -301,6 +306,10 @@ def main():
     p = sub.add_parser("stickman", help="show a stick figure trying to stand up straight")
     p.add_argument("--color", default="#f4f1e8")
     p.add_argument("--objects", type=int, default=5, choices=range(0, 9), metavar="0-8")
+    p = sub.add_parser("maze", help="play a marble maze by tilting the display")
+    p.add_argument("--color", default="#3d8bff")
+    p.add_argument("--size", type=int, default=2, choices=range(1, 6), metavar="1-5")
+    p.add_argument("--holes", type=int, default=4, choices=range(0, 13), metavar="0-12")
     p = sub.add_parser("brightness", help="set the backlight, 0-100")
     p.add_argument("percent", type=int)
     args = parser.parse_args()
@@ -323,6 +332,8 @@ def main():
                 d.liquid(args.color, args.level)
             elif args.command == "stickman":
                 d.stickman(args.color, args.objects)
+            elif args.command == "maze":
+                d.maze(args.color, args.size, args.holes)
             elif args.command == "brightness":
                 d.brightness(args.percent)
             elif args.command == "bench":
@@ -331,7 +342,7 @@ def main():
                 while True:
                     d.show(clock_image(d.size))
                     time.sleep(1 - time.time() % 1)
-            if args.command in ("marquee", "liquid", "stickman", "brightness"):
+            if args.command in ("marquee", "liquid", "stickman", "maze", "brightness"):
                 d.save()
     except KeyboardInterrupt:
         pass

@@ -3,7 +3,7 @@ import { Display } from "./display.js";
 import { TooLong, marqueeMessage } from "./marquee.js";
 
 const SETTLE = 1000; // ms without changes before the display saves them, as that makes it pause
-const NUMERIC = new Set(["speed", "points", "brightness", "rotation", "liquid_level", "stickman_objects"]);
+const NUMERIC = new Set(["speed", "points", "brightness", "rotation", "liquid_level", "stickman_objects", "maze_size", "maze_holes"]);
 
 const form = document.getElementById("form");
 const statusLine = document.getElementById("status");
@@ -98,6 +98,7 @@ async function configure() {
   // All of them, as a twist can bring up any.
   await send("liquid", "liquid", s.liquid_color, s.liquid_level);
   await send("stickman", "stickman", s.stickman_color, s.stickman_objects);
+  await send("maze", "maze", s.maze_color, s.maze_size, s.maze_holes);
   const { text, points, color, background, rotation } = s;
   await send("marquee", "marquee", { text, points, color, background, rotation });
   if (problem()) return;

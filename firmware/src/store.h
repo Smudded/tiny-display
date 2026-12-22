@@ -13,17 +13,21 @@ struct Config {
   uint8_t liquid[4], stickman[4];  // as in their commands
   uint8_t unused = 0;
   uint16_t speed;  // of the marquee
+  // Add new things at the end: load() then still takes what an older version saved.
+  uint8_t maze[5];
+  uint8_t unused2 = 0;
 
   bool operator==(const Config &o) const { return memcmp(this, &o, sizeof o) == 0; }
 };
-static_assert(sizeof(Config) == 14, "no padding, as it is compared byte by byte");
+static_assert(sizeof(Config) == 20, "no padding, as it is compared byte by byte");
 
-// Leaves config alone if nothing usable is stored.
+// Leaves config alone if nothing usable is stored, and those parts of it that are not.
 inline bool load(Config &config) {
   Preferences p;
   Config c = config;
   if (!p.begin("display", true)) return false;
-  const bool ok = p.getBytesLength("config") == sizeof c && p.getBytes("config", &c, sizeof c) == sizeof c;
+  const size_t len = p.getBytesLength("config");
+  const bool ok = len >= 14 && len <= sizeof c && p.getBytes("config", &c, sizeof c) == len;
   p.end();
   if (!ok || c.version != config.version) return false;
   config = c;

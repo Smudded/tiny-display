@@ -50,11 +50,11 @@
   [hidden] { display: none !important; }
   .note { margin: 0; color: var(--quiet); }
   .shared { border-top: 1px solid var(--line); padding-top: 20px; }
-  .picker { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+  .picker { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
   .picker legend { font-weight: 550; padding: 0; margin-bottom: 6px; }
   .picker label { cursor: pointer; display: grid; position: relative; }
   .picker input { position: absolute; opacity: 0; }
-  .picker span { padding: 10px; text-align: center; border: 1px solid var(--line); border-radius: 8px; display: grid; place-items: center; }
+  .picker span { padding: 10px 4px; text-align: center; border: 1px solid var(--line); border-radius: 8px; display: grid; place-items: center; }
   .picker input:checked + span { background: var(--accent); border-color: var(--accent); color: var(--panel); }
   .picker input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
   .range span { display: flex; justify-content: space-between; }
@@ -83,6 +83,7 @@
       <label><input type="radio" name="screen" value="marquee" checked><span>Marquee</span></label>
       <label><input type="radio" name="screen" value="liquid"><span>Liquid</span></label>
       <label><input type="radio" name="screen" value="stickman"><span>Stick figure</span></label>
+      <label><input type="radio" name="screen" value="maze"><span>Maze</span></label>
     </fieldset>
 
     <div class="grid" data-screen="marquee" hidden>
@@ -113,6 +114,13 @@
       <p class="full note">He wants to stand up straight. Tilt or shake the display to make that harder. Left in peace, he gets on with his life until something hits him.</p>
       <label class="range"><span>Flying objects <output></output></span><input type="range" name="stickman_objects" min="0" max="8" step="1" value="5" data-unit=""></label>
       <label class="color">Colour <input type="color" name="stickman_color" value="#f4f1e8"></label>
+    </div>
+
+    <div class="grid" data-screen="maze" hidden>
+      <p class="full note">Hold the display flat, like a tray, and tilt it to roll the marble to the green target. Holes send it back to the start. Every maze is new.</p>
+      <label class="range"><span>Maze size <output></output></span><input type="range" name="maze_size" min="1" max="5" step="1" value="2" data-unit=" of 5"></label>
+      <label class="range"><span>Holes, up to <output></output></span><input type="range" name="maze_holes" min="0" max="12" step="1" value="4" data-unit=""></label>
+      <label class="color">Marble <input type="color" name="maze_color" value="#3d8bff"></label>
     </div>
 
     <label class="range shared"><span>Brightness <output></output></span><input type="range" name="brightness" min="5" max="100" step="5" value="80" data-unit="%"></label>

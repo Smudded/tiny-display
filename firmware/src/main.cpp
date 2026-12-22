@@ -1,10 +1,10 @@
 // USB display firmware for the Waveshare ESP32-S3-LCD-1.47B.
 //
 // Shows either pixels sent by the host over USB serial (see tinydisplay.py) or something of its
-// own: a scrolling message, or a simulation that follows the motion sensor, which is a liquid or a
-// stick figure trying to stand up straight. The host can have this setup saved in flash, and the
-// display then comes back with it whenever it gets power, with or without a host. A quick double
-// twist of the wrist moves on to the next of these screens.
+// own: a scrolling message, or something that follows the motion sensor, which is a liquid, a stick
+// figure trying to stand up straight or a marble maze. The host can have this setup saved in flash,
+// and the display then comes back with it whenever it gets power, with or without a host. A quick
+// double twist of the wrist moves on to the next of these screens.
 //
 // Packet, little-endian:
 //   "TDSP" | cmd u8 | arg u8 | x y w h u16 | payload_len u32 | payload_crc32 u32 | payload
@@ -22,6 +22,7 @@
 #include "imu.h"
 #include "liquid.h"
 #include "marquee.h"
+#include "maze.h"
 #include "stickman.h"
 #include "store.h"
 #include "twist.h"
@@ -109,6 +110,7 @@ enum Cmd : uint8_t {
   SPEED = 8,      // payload: pixels per second the message moves, u16
   SAVE = 9,       // remember all of this except pixels from the host
   SHOW = 10,      // arg: which of its own screens to show, see Show
+  MAZE = 11,      // payload: red, green, blue of the marble, size 1 to 5, number of holes (*)
 };
 // (*) also shows that screen, unless arg is 1
 
@@ -120,7 +122,7 @@ static size_t messageLen = 0;
 static uint32_t messageCrc = 0;
 static bool messageStored = false;  // whether flash holds the same one
 
-enum class Show : uint8_t { HOST, LIQUID, STICKMAN, MARQUEE };  // stored in flash
+enum class Show : uint8_t { HOST, LIQUID, STICKMAN, MARQUEE, MAZE };  // stored in flash
 
 // What simulateTask hands over to be drawn. The pixels are made on the way to the display, except
 // those of the stick figure: that takes too long when everything lies in a heap.
@@ -130,6 +132,7 @@ struct Frame {
     liquid::Field field;
     const uint16_t *painted;
     marquee::View view;
+    maze::View game;
   };
   Frame() : kind(Show::LIQUID), field() {}
 };
@@ -154,6 +157,7 @@ static stickman::Simulation figure;
 static stickman::Painter painter;
 static uint16_t *paintings[2];
 static marquee::Strip strip;
+static maze::Game labyrinth;
 static Frame buffers[2], *front = &buffers[0], *back = &buffers[1];
 
 // The USB FIFO is polled directly. Unread data makes the hardware hold off the
@@ -254,28 +258,31 @@ static void draw(const Header &h) {
 
 // Pass the config on to whatever uses it.
 static void applyConfig() {
-  const uint8_t *l = config.liquid, *s = config.stickman;
+  const uint8_t *l = config.liquid, *s = config.stickman, *m = config.maze;
   xSemaphoreTake(lock, portMAX_DELAY);
   palette.set(l[0], l[1], l[2], true);
   water.setLevel(l[3]);
   painter.set(s[0], s[1], s[2], true);
   figure.setThings(s[3]);
   strip.setSpeed(config.speed);
+  labyrinth.setColor(m[0], m[1], m[2]);
+  labyrinth.setLayout(m[3], m[4]);
   xSemaphoreGive(lock);
 }
 
 // Returns false if there is nothing to show there.
 static bool showScreen(Show screen) {
-  if (screen == Show::HOST || screen > Show::MARQUEE || (screen == Show::MARQUEE && !messageLen)) return false;
+  if (screen == Show::HOST || screen > Show::MAZE || (screen == Show::MARQUEE && !messageLen)) return false;
   config.show = (uint8_t)screen;
   show = screen;
   return true;
 }
 
-// The order is marquee, liquid, stick figure.
 static void nextScreen() {
-  const Show next = show == Show::LIQUID ? Show::STICKMAN : show == Show::STICKMAN ? Show::MARQUEE : Show::LIQUID;
-  if (!showScreen(next)) showScreen(Show::LIQUID);
+  static const Show ORDER[] = {Show::MARQUEE, Show::LIQUID, Show::STICKMAN, Show::MAZE};
+  int at = 0;
+  while (ORDER[at] != show) at++;
+  while (!showScreen(ORDER[++at % 4])) {}
   twists++;
   savePending = millis() | 1;
 }
@@ -321,9 +328,11 @@ static bool save() {
 static void restore() {
   config.show = (uint8_t)Show::LIQUID;
   config.brightness = 200;
-  const uint8_t liquid[] = {0x1e, 0x90, 0xff, 40}, stickman[] = {0xf4, 0xf1, 0xe8, 5};
+  const uint8_t liquid[] = {0x1e, 0x90, 0xff, 40}, stickman[] = {0xf4, 0xf1, 0xe8, 5},
+                maze[] = {0x3d, 0x8b, 0xff, 2, 4};
   memcpy(config.liquid, liquid, 4);
   memcpy(config.stickman, stickman, 4);
+  memcpy(config.maze, maze, 5);
   config.speed = 90;
   isStored = store::load(config);
   stored = config;
@@ -352,6 +361,7 @@ static void copyRows(const uint16_t *from, int y0, int y1, int step, uint16_t *o
 static void render(const Frame &f, int y0, int y1, int step, uint16_t *out) {
   if (f.kind == Show::MARQUEE) strip.render(f.view, y0, y1, step, out);
   else if (f.kind == Show::STICKMAN) copyRows(f.painted, y0, y1, step, out);
+  else if (f.kind == Show::MAZE) labyrinth.render(f.game, y0, y1, step, out);
   else palette.render(f.field, y0, y1, step, out);
 }
 
@@ -464,7 +474,13 @@ static __attribute__((noinline)) void stepMarquee(float dt) {
   back->view = strip.step(dt);
 }
 
+static __attribute__((noinline)) void stepMaze(float dt, float gx, float gy, bool entering) {
+  if (entering) labyrinth.enter();
+  labyrinth.step(dt, gx, gy, back->game);
+}
+
 static void simulateTask(void *) {
+  Show before = Show::HOST;
   for (;;) {
     if (newMessage) {
       xSemaphoreTake(frameDrawn, portMAX_DELAY);  // the old message may still be being drawn
@@ -473,6 +489,8 @@ static void simulateTask(void *) {
       newMessage = false;
     }
     const Show now = show;
+    const bool entering = now != before;
+    before = now;
     if (now == Show::HOST) {
       vTaskDelay(20);
       continue;
@@ -487,6 +505,7 @@ static void simulateTask(void *) {
     back->kind = now;
     if (now == Show::MARQUEE) stepMarquee(dt);
     else if (now == Show::STICKMAN) stepStickman(dt, gx, gy);
+    else if (now == Show::MAZE) stepMaze(dt, gx, gy, entering);
     else stepLiquid(dt, gx, gy);
     const uint32_t took = micros() - start;
     if (took > workUs) workUs = took;
@@ -504,12 +523,13 @@ void setup() {
   pixels = (uint8_t *)ps_malloc(FRAME_BYTES);
   for (uint8_t *&m : messages) m = (uint8_t *)ps_malloc(marquee::MAX_BYTES);
   for (uint16_t *&p : paintings) p = (uint16_t *)ps_malloc(FRAME_BYTES);
+  auto *board = (uint16_t *)ps_malloc(FRAME_BYTES);
   auto *slots = (uint8_t *)ps_malloc(marquee::Strip::SLOTS * marquee::Strip::SLOT_BYTES);
   usb_serial_jtag_ll_disable_intr_mask(USB_SERIAL_JTAG_LL_INTR_MASK);
 
   lcd.init();
   lcd.fillScreen(TFT_BLACK);
-  if (!rx || !pixels || !messages[0] || !messages[1] || !paintings[0] || !paintings[1] || !slots) {
+  if (!rx || !pixels || !messages[0] || !messages[1] || !paintings[0] || !paintings[1] || !board || !slots) {
     lcd.setBrightness(200);
     lcd.drawString("no PSRAM", 10, 10);
     for (;;) delay(1000);
@@ -518,6 +538,7 @@ void setup() {
   imu.begin();
   lock = xSemaphoreCreateMutex();
   strip.begin(slots);
+  labyrinth.begin(board, esp_random());
   restore();
   lcd.setBrightness(config.brightness);
   frameReady = xSemaphoreCreateBinary();
@@ -560,7 +581,7 @@ void loop() {
         float gx, gy;
         imu.pull(gx, gy);
       }
-      static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee"};
+      static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee", "maze"};
       reply("TDSP OK %d %d uptime_ms=%lu showing=%s fps=%.1f late=%u slowest_ms=%.1f work_ms=%.1f draw_ms=%.1f "
             "imu=%.2f,%.2f,%.2f turn=%.0f,%.0f,%.0f twists=%u saved=%d\n",
             WIDTH, HEIGHT, (unsigned long)millis(), NAMES[(int)show],
@@ -589,6 +610,16 @@ void loop() {
       memcpy(h.cmd == LIQUID ? config.liquid : config.stickman, rx, 4);
       applyConfig();
       if (h.arg != 1) showScreen(h.cmd == LIQUID ? Show::LIQUID : Show::STICKMAN);
+      reply("TDSP OK\n");
+      break;
+    case MAZE:
+      if (h.len != 5) {
+        reply("TDSP ERR size\n");
+        break;
+      }
+      memcpy(config.maze, rx, 5);
+      applyConfig();
+      if (h.arg != 1) showScreen(Show::MAZE);
       reply("TDSP OK\n");
       break;
     case MARQUEE:

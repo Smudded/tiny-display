@@ -5,12 +5,15 @@ Uses a Waveshare ESP32-S3-LCD-1.47B (172x320, ST7789) as a small USB display.
 
 ## App
 
-A Mac app for editing what the display shows: a scrolling marquee, a liquid, or a stick figure trying to stand up
-straight. Plug the display in and change things; the app says when they are saved and it is safe to unplug.
+A Mac app for editing what the display shows: a scrolling marquee, a liquid, a stick figure trying to stand up
+straight, or a marble maze. Plug the display in and change things; the app says when they are saved and it is safe to unplug.
 The display runs all of this by itself, and comes back with it whenever it gets power, from a computer or a charger.
 
 To change what it shows without a computer, twist it over and back twice, quickly, as if turning a key. Each double twist
-moves on to the next screen: marquee, liquid, stick figure. The display remembers the choice, and the app follows it.
+moves on to the next screen: marquee, liquid, stick figure, maze. The display remembers the choice, and the app follows it.
+
+In the maze, hold the display flat, like a tray, and tilt it to roll the marble to the green target. Holes send it back to
+the start, and are only ever in dead ends. Every maze is new.
 
 ```sh
 cd app
@@ -33,10 +36,11 @@ connects. While its window is open it holds the display, so close it before usin
 .venv/bin/python tinydisplay.py --rotate 90 marquee "hello" --speed 120
 .venv/bin/python tinydisplay.py liquid --color "#ff5a1f" --level 50
 .venv/bin/python tinydisplay.py stickman --objects 8
+.venv/bin/python tinydisplay.py maze --size 3 --holes 6
 .venv/bin/python tinydisplay.py brightness 50
 ```
 
-The last four are saved on the display. The others need the computer, and are gone when the power is.
+The last five are saved on the display. The others need the computer, and are gone when the power is.
 
 From Python:
 
