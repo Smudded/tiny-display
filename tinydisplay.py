@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Drive a Waveshare ESP32-S3-LCD-1.47B as a USB display (needs the firmware in ./firmware).
+
+    from tinydisplay import TinyDisplay
+    with TinyDisplay() as d:
+        d.show(any_pillow_image)
+"""
+import argparse
+import errno
+import struct
+import sys
+import time
+import zlib
+
+import numpy as np
+import serial
+from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps, ImageSequence
+from serial.tools import list_ports
+
+WIDTH, HEIGHT = 172, 320
+INFO, RAW, ZLIB, BACKLIGHT, LIQUID, SNAPSHOT = range(6)
+USB_ID = (0x303A, 0x1001)  # Espressif USB serial/JTAG
+
+
+class DisplayError(RuntimeError):
+    pass
+
+
+def canvas_size(rotation):
+    return (HEIGHT, WIDTH) if rotation in (90, 270) else (WIDTH, HEIGHT)
+
+
+class TinyDisplay:
+    """rotation is degrees counter-clockwise; 90 and 270 give a 320x172 landscape canvas."""
+
+    def __init__(self, port=None, rotation=0):
+        if rotation not in (0, 90, 180, 270):
+            raise ValueError("rotation must be 0, 90, 180 or 270")
+        self.rotation = rotation  # may be changed at any time
+        self._last = None  # what the panel currently shows, as an RGB565 array
+        port = port or self._find_port()
+        try:
+            self._serial = serial.Serial(port, 115200, timeout=0.5, write_timeout=5, exclusive=True)
+        except serial.SerialException as e:
+            if e.errno == errno.EAGAIN:
+                raise DisplayError("the display is in use by another program (is web.py running?)") from None
+            raise
+        try:
+            self._connect()
+        except BaseException:
+            self._serial.close()
+            raise
+
+    @property
+    def size(self):
+        return canvas_size(self.rotation)
+
+    @staticmethod
+    def _find_port():
+        ports = [p.device for p in list_ports.comports() if (p.vid, p.pid) == USB_ID]
+        if not ports:
+            raise DisplayError("no display found: is the board plugged in?")
+        if len(ports) > 1:
+            raise DisplayError(f"several Espressif boards found, pass a port: {', '.join(ports)}")
+        return ports[0]
+
+    def _connect(self):
+        # The board may be booting, so keep asking and ignore its boot messages.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            self._serial.reset_input_buffer()
+            try:
+                self.info()
+                return
+            except (DisplayError, serial.SerialTimeoutException):
+                time.sleep(0.1)
+        raise DisplayError(f"{self._serial.port} did not answer: has the firmware been flashed?")
+
+    def _command(self, cmd, arg=0, rect=(0, 0, 0, 0), payload=b""):
+        header = struct.pack("<4sBB4HII", b"TDSP", cmd, arg, *rect, len(payload), zlib.crc32(payload))
+        self._serial.write(header + payload)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            line = self._serial.readline()
+            if line.startswith(b"TDSP OK"):
+                return line[7:].decode("ascii", "replace").strip()
+            if line.startswith(b"TDSP ERR"):
+                raise DisplayError(line[9:].decode("ascii", "replace").strip())
+        raise DisplayError("no reply")
+
+    def info(self):
+        return self._command(INFO)
+
+    def brightness(self, percent):
+        self._command(BACKLIGHT, arg=round(max(0, min(100, percent)) * 255 / 100))
+
+    def liquid(self, color="#1e90ff", level=40):
+        """Switch to the board's own liquid simulation; level is how full the box is, 0 to 70 percent."""
+        self._last = None
+        self._command(LIQUID, payload=bytes((*ImageColor.getrgb(color)[:3], level)))
+
+    def snapshot(self):
+        """The liquid as it is on the display right now, at half size."""
+        size = int(self._command(SNAPSHOT))
+        data = self._serial.read(size)
+        if len(data) != size:
+            raise DisplayError("incomplete snapshot")
+        p = np.frombuffer(data, ">u2").reshape(HEIGHT // 2, WIDTH // 2)
+        rgb = np.dstack(((p >> 11) * 255 // 31, (p >> 5 & 63) * 255 // 63, (p & 31) * 255 // 31))
+        return Image.fromarray(rgb.astype(np.uint8))
+
+    def show(self, image):
+        """Show a Pillow image, fitted to the screen. Only the changed area is sent."""
+        image = image.convert("RGB")
+        if image.size != self.size:
+            image = ImageOps.pad(image, self.size, Image.LANCZOS)
+        if self.rotation:
+            image = image.rotate(self.rotation, expand=True)
+        rgb = np.asarray(image).astype(np.uint16)
+        frame = ((rgb[..., 0] >> 3) << 11 | (rgb[..., 1] >> 2) << 5 | rgb[..., 2] >> 3).astype("<u2")
+
+        x0, y0, x1, y1 = 0, 0, WIDTH, HEIGHT
+        if self._last is not None:
+            changed = frame != self._last
+            if not changed.any():
+                return
+            rows, cols = np.flatnonzero(changed.any(1)), np.flatnonzero(changed.any(0))
+            y0, y1, x0, x1 = int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
+
+        raw = frame[y0:y1, x0:x1].tobytes()
+        packed = zlib.compress(raw, 1)
+        cmd, payload = (ZLIB, packed) if len(packed) < len(raw) else (RAW, raw)
+        self._last = None  # unknown until the board confirms
+        self._command(cmd, rect=(x0, y0, x1 - x0, y1 - y0), payload=payload)
+        self._last = frame
+
+    def close(self):
+        self._serial.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def font(size):
+    for name in ("/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc", "DejaVuSans.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            pass
+    return ImageFont.load_default()
+
+
+def centered(draw, y, text, size, fill="white"):
+    draw.text((draw.im.size[0] / 2, y), text, font=font(size), fill=fill, anchor="mm")
+
+
+def text_image(size, text):
+    """Largest text that fits, centred."""
+    image = Image.new("RGB", size)
+    draw = ImageDraw.Draw(image)
+    for points in range(120, 9, -2):
+        f = font(points)
+        box = draw.multiline_textbbox((0, 0), text, font=f, align="center")
+        if box[2] - box[0] <= size[0] - 12 and box[3] - box[1] <= size[1] - 12:
+            break
+    x = (size[0] - box[0] - box[2]) / 2
+    y = (size[1] - box[1] - box[3]) / 2
+    draw.multiline_text((x, y), text, font=f, fill="white", align="center")
+    return image
+
+
+def test_image(size):
+    """Border shows the offset is right; labels show colour order and orientation."""
+    w, h = size
+    image = Image.new("RGB", size)
+    draw = ImageDraw.Draw(image)
+    bars = ["red", "lime", "blue", "white"]
+    for i, color in enumerate(bars):
+        top, bottom = h * (i + 1) // 6, h * (i + 2) // 6
+        draw.rectangle((0, top, w, bottom - 1), fill=color)
+        name = {"lime": "GREEN"}.get(color, color.upper())
+        centered(draw, (top + bottom) / 2, name, 22, "black" if color in ("lime", "white") else "white")
+    centered(draw, h / 12, "TOP", 22)
+    for x in range(w):
+        v = x * 255 // (w - 1)
+        draw.line((x, h * 5 // 6, x, h), fill=(v, v, v))
+    draw.rectangle((0, 0, w - 1, h - 1), outline="yellow")
+    return image
+
+
+def clock_image(size):
+    image = Image.new("RGB", size)
+    draw = ImageDraw.Draw(image)
+    mid = size[1] / 2
+    centered(draw, mid - 24, time.strftime("%H:%M"), 58)
+    centered(draw, mid + 20, time.strftime("%S"), 26, "#ff9f0a")
+    centered(draw, mid + 52, time.strftime("%a %d %b"), 20, "#8e8e93")
+    return image
+
+
+def play(display, path, loop):
+    with Image.open(path) as source:
+        frames = [(ImageOps.exif_transpose(f).convert("RGB"), f.info.get("duration", 100) / 1000)
+                  for f in ImageSequence.Iterator(source)]
+    while True:
+        for image, duration in frames:
+            start = time.monotonic()
+            display.show(image)
+            if len(frames) > 1:
+                time.sleep(max(0, duration - (time.monotonic() - start)))
+        if len(frames) == 1 or not loop:
+            return
+
+
+def bench(display, seconds=5):
+    rng = np.random.default_rng(0)
+    noise = [Image.fromarray(rng.integers(0, 256, (display.size[1], display.size[0], 3), np.uint8)) for _ in range(4)]
+    gradient = Image.linear_gradient("L").resize(display.size)
+    scroll = [ImageOps.colorize(gradient.rotate(180 * (i % 2)), "navy", "orange") for i in range(4)]
+    for name, frames in (("full-screen noise (worst case)", noise), ("full-screen gradient", scroll)):
+        count, start = 0, time.monotonic()
+        while time.monotonic() - start < seconds:
+            display.show(frames[count % 4])
+            count += 1
+        print(f"{name}: {count / (time.monotonic() - start):.1f} fps")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--port", help="serial port (default: find it)")
+    parser.add_argument("--rotate", type=int, default=0, choices=(0, 90, 180, 270))
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("info", help="check the connection")
+    sub.add_parser("test", help="show a test pattern")
+    sub.add_parser("clock", help="show a clock until Ctrl-C")
+    sub.add_parser("bench", help="measure the frame rate")
+    p = sub.add_parser("text", help="show text")
+    p.add_argument("text")
+    p = sub.add_parser("image", help="show an image or animated GIF")
+    p.add_argument("path")
+    p.add_argument("--once", action="store_true", help="play a GIF once instead of looping")
+    p = sub.add_parser("liquid", help="show the liquid simulation, which the board runs by itself")
+    p.add_argument("--color", default="#1e90ff")
+    p.add_argument("--level", type=int, default=40, choices=range(0, 71), metavar="0-70")
+    p = sub.add_parser("brightness", help="set the backlight, 0-100")
+    p.add_argument("percent", type=int)
+    args = parser.parse_args()
+
+    try:
+        with TinyDisplay(args.port, args.rotate) as d:
+            if args.command == "info":
+                print(d._serial.port, d.info())
+            elif args.command == "test":
+                d.show(test_image(d.size))
+            elif args.command == "text":
+                d.show(text_image(d.size, args.text.replace("\\n", "\n")))
+            elif args.command == "image":
+                play(d, args.path, not args.once)
+            elif args.command == "liquid":
+                d.liquid(args.color, args.level)
+            elif args.command == "brightness":
+                d.brightness(args.percent)
+            elif args.command == "bench":
+                bench(d)
+            elif args.command == "clock":
+                while True:
+                    d.show(clock_image(d.size))
+                    time.sleep(1 - time.time() % 1)
+    except KeyboardInterrupt:
+        pass
+    except (DisplayError, OSError) as e:
+        sys.exit(f"error: {e}")
+
+
+if __name__ == "__main__":
+    main()

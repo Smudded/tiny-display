@@ -1,0 +1,6 @@
+.venv/
+firmware/.pio/
+backup/
+__pycache__/
+settings.json
+.DS_Store
