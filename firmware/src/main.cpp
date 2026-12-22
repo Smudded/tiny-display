@@ -3,8 +3,9 @@
 // Shows either pixels sent by the host over USB serial (see tinydisplay.py) or something of its
 // own: a scrolling message, or something that follows the motion sensor, which is a liquid, a stick
 // figure trying to stand up straight or a marble maze. The host can have this setup saved in flash,
-// and the display then comes back with it whenever it gets power, with or without a host. A quick
-// double twist of the wrist moves on to the next of these screens.
+// and the display then comes back with it whenever it gets power, with or without a host. The
+// BOOT button or a quick double twist of the wrist moves on to the next of these screens, and the
+// RESET button to the one before.
 //
 // Packet, little-endian:
 //   "TDSP" | cmd u8 | arg u8 | x y w h u16 | payload_len u32 | payload_crc32 u32 | payload
@@ -28,6 +29,7 @@
 #include "twist.h"
 
 static constexpr int WIDTH = 172, HEIGHT = 320;
+static constexpr int BOOT_BUTTON = 0;  // low while pressed
 static constexpr size_t FRAME_BYTES = WIDTH * HEIGHT * 2;
 
 class Display : public lgfx::LGFX_Device {
@@ -143,8 +145,9 @@ static volatile Show show = Show::LIQUID;
 static volatile bool newMessage = false;  // asks simulateTask to switch to messages[message]
 static store::Config config, stored;
 static bool isStored = false;  // whether flash holds what stored says
-static volatile bool twisted = false;  // asks loop() for the next screen
-static uint32_t twists = 0, savePending = 0;
+static volatile bool twisted = false, pressed = false;  // ask loop() for the next screen
+static uint32_t twists = 0, presses = 0, savePending = 0;
+static bool wasReset = false;  // whether the RESET button is why the board started
 // Timing of what the board draws; the counters start over whenever the host asks for them.
 static volatile uint32_t frames, lateFrames, slowestUs, frameUs, workUs, countedFrom;
 static volatile uint32_t drawUs;  // workUs and drawUs are the longest it took to prepare and to draw a frame;
@@ -278,12 +281,13 @@ static bool showScreen(Show screen) {
   return true;
 }
 
-static void nextScreen() {
+// by: 1 for the next screen, -1 for the one before.
+static void changeScreen(int by) {
   static const Show ORDER[] = {Show::MARQUEE, Show::LIQUID, Show::STICKMAN, Show::MAZE};
   int at = 0;
-  while (ORDER[at] != show) at++;
-  while (!showScreen(ORDER[++at % 4])) {}
-  twists++;
+  while (ORDER[at] != (Show)config.show) at++;
+  do at = (at + by + 4) % 4;
+  while (!showScreen(ORDER[at]));
   savePending = millis() | 1;
 }
 
@@ -347,6 +351,15 @@ static void restore() {
   }
   applyConfig();
   if (!showScreen((Show)config.show)) showScreen(Show::LIQUID);
+
+  // The RESET button cannot be read, as it restarts the processor. To that this looks like power-on,
+  // but the sensor's note tells the difference, and also what was showing.
+  const int before = imu.note();
+  wasReset = before >= 0 && esp_reset_reason() == ESP_RST_POWERON;
+  if (wasReset) {
+    showScreen((Show)before);  // may not have been saved yet
+    changeScreen(-1);
+  }
 }
 
 static void copyRows(const uint16_t *from, int y0, int y1, int step, uint16_t *out) {
@@ -479,9 +492,21 @@ static __attribute__((noinline)) void stepMaze(float dt, float gx, float gy, boo
   labyrinth.step(dt, gx, gy, back->game);
 }
 
+// Called for every frame, which is often enough to notice a quick tap.
+static void watchButton() {
+  static int released = 0;  // for how long; when let go, the contacts can bounce
+  if (digitalRead(BOOT_BUTTON)) {
+    released++;
+  } else {
+    if (released >= 3) pressed = true;
+    released = 0;
+  }
+}
+
 static void simulateTask(void *) {
   Show before = Show::HOST;
   for (;;) {
+    watchButton();
     if (newMessage) {
       xSemaphoreTake(frameDrawn, portMAX_DELAY);  // the old message may still be being drawn
       strip.open(messages[message]);
@@ -496,6 +521,7 @@ static void simulateTask(void *) {
       continue;
     }
     const uint32_t start = micros();
+    if (entering) imu.keepNote((uint8_t)now);
     float gx = 0, gy = 1;
     if (imu.ok()) imu.pull(gx, gy);
     // Every frame is on screen for a whole number of refreshes, so step by exactly that.
@@ -535,6 +561,7 @@ void setup() {
     for (;;) delay(1000);
   }
 
+  pinMode(BOOT_BUTTON, INPUT_PULLUP);
   imu.begin();
   lock = xSemaphoreCreateMutex();
   strip.begin(slots);
@@ -553,10 +580,19 @@ void setup() {
 void loop() {
   static Header h;
   if (twisted) {
-    if (show != Show::HOST) nextScreen();
     twisted = false;
+    if (show != Show::HOST) {
+      twists++;
+      changeScreen(1);
+    }
   }
-  if (savePending && millis() - savePending > 3000) save();
+  if (pressed) {
+    pressed = false;
+    presses++;
+    if (show == Show::HOST) showScreen((Show)config.show);  // back from the host's picture
+    else changeScreen(1);
+  }
+  if (savePending && (int32_t)(millis() - savePending) > 3000) save();  // may be 1 ms ahead
   if (!findMagic(h.magic)) return;
   if (!readExact(&h.cmd, sizeof h - 4, 500)) return;
   memset(h.magic, 0, 4);
@@ -583,11 +619,11 @@ void loop() {
       }
       static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee", "maze"};
       reply("TDSP OK %d %d uptime_ms=%lu showing=%s fps=%.1f late=%u slowest_ms=%.1f work_ms=%.1f draw_ms=%.1f "
-            "imu=%.2f,%.2f,%.2f turn=%.0f,%.0f,%.0f twists=%u saved=%d\n",
+            "imu=%.2f,%.2f,%.2f turn=%.0f,%.0f,%.0f twists=%u presses=%u reset=%d saved=%d\n",
             WIDTH, HEIGHT, (unsigned long)millis(), NAMES[(int)show],
             frames * 1e6f / (micros() - countedFrom), (unsigned)lateFrames, slowestUs / 1000.0f, workUs / 1000.0f,
             drawUs / 1000.0f, imu.x, imu.y, imu.z, imu.turnX, imu.turnY, imu.turnZ,
-            (unsigned)twists, isSaved());
+            (unsigned)twists, (unsigned)presses, wasReset, isSaved());
       frames = lateFrames = slowestUs = workUs = drawUs = 0;
       countedFrom = micros();
       break;

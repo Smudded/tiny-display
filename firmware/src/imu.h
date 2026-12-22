@@ -27,6 +27,18 @@ class Imu {
 
   bool ok() const { return found; }
 
+  // The sensor keeps a note of 4 bits for as long as it has power, which is also while the processor
+  // is being reset. It goes in a register that is otherwise only used for calibrating.
+  void keepNote(uint8_t note) {
+    if (found) write(NOTE, 0xA0 | note);
+  }
+
+  // Returns -1 if there is none, as after power-on.
+  int note() {
+    uint8_t value = 0;
+    return found && read(NOTE, &value, 1) && (value & 0xF0) == 0xA0 ? value & 0x0F : -1;
+  }
+
   // Which way things are pulled, in g and in screen directions (x right, y down).
   // At rest the sensor reads +1 g upwards, so the pull is the opposite of the reading. Measured on
   // the board: the sensor's x points to the left of the screen, its y down and its z at the viewer.
@@ -45,6 +57,7 @@ class Imu {
   }
 
  private:
+  static constexpr uint8_t NOTE = 0x0B;  // CAL1_L
   uint8_t address = 0;
   bool found = false;
 

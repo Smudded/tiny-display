@@ -9,8 +9,12 @@ A Mac app for editing what the display shows: a scrolling marquee, a liquid, a s
 straight, or a marble maze. Plug the display in and change things; the app says when they are saved and it is safe to unplug.
 The display runs all of this by itself, and comes back with it whenever it gets power, from a computer or a charger.
 
-To change what it shows without a computer, twist it over and back twice, quickly, as if turning a key. Each double twist
-moves on to the next screen: marquee, liquid, stick figure, maze. The display remembers the choice, and the app follows it.
+To change what it shows without a computer, press its BOOT button for the next screen or RESET for the one before. The
+order is marquee, liquid, stick figure, maze. Twisting the display over and back twice, quickly, as if turning a key, also
+moves on to the next. The display remembers the choice, and the app follows it.
+
+RESET restarts the display, so it takes a moment. Do not hold BOOT while pressing RESET or plugging in: the display then
+stays dark, waiting for new firmware, until you press RESET again.
 
 In the maze, hold the display flat, like a tray, and tilt it to roll the marble to the green target. Holes send it back to
 the start, and are only ever in dead ends. Every maze is new.
