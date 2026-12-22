@@ -12,7 +12,8 @@ const watching = document.getElementById("watching");
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 let settings;
-let changed = 0, fileSaved = true, saved = false, problem = null, finishing = false;
+let changed = 0, fileSaved = true, saved = false, tooLong = null, finishing = false;
+let screenChosen = false; // whether a screen was chosen here that the display has not been told about
 let display = null, sent = {}, previewed = 0;
 
 // ---- The form
@@ -31,19 +32,27 @@ function decorate() {
   document.getElementById("device").className = "device " + (wide ? "wide" : "tall");
 }
 
-form.addEventListener("input", () => {
+function formChanged() {
   settings = readForm();
   changed = performance.now();
   fileSaved = saved = false;
   decorate();
   report();
+}
+
+form.addEventListener("input", ({ target }) => {
+  if (target.name === "screen") screenChosen = true;
+  formChanged();
 });
 form.addEventListener("submit", (e) => e.preventDefault());
+
+// What keeps the display from showing the settings.
+const problem = () => (settings.screen === "marquee" ? tooLong : null);
 
 function report(trouble) {
   const [message, bad] = trouble ? [`Cannot use the display: ${trouble}`, true]
     : !display ? ["Plug in the display to update it", false]
-    : problem ? [`Not shown: ${problem}`, true]
+    : problem() ? [`Not shown: ${problem()}`, true]
     : saved ? ["Saved on the display, safe to unplug", false]
     : ["Saving, keep it plugged in…", false];
   if (statusLine.textContent !== message) statusLine.textContent = message;
@@ -59,31 +68,45 @@ async function send(kind, method, ...args) {
   if (method === "marquee") {
     try {
       await display.marquee(await marqueeMessage(...args));
-      problem = null;
+      tooLong = null;
     } catch (e) {
       if (!(e instanceof TooLong)) throw e;
-      problem = e.message;
+      tooLong = e.message;
     }
   } else {
     await display[method](...args);
-    if (kind === "screen") problem = null;
   }
   sent[kind] = call;
 }
 
+// Follow the display when it was twisted on to another screen, now or while it was not connected.
+// What was chosen here since then goes first.
+async function follow() {
+  const s = settings, screen = await display.showing();
+  if (!screen || screenChosen || s !== settings) return;
+  sent.screen = JSON.stringify(["show", [screen]]); // no need to tell it, which could undo the next twist
+  if (screen === s.screen) return;
+  form.elements.screen.value = screen;
+  formChanged();
+}
+
 async function configure() {
+  if (!problem()) await follow();
   const s = settings;
   await send("brightness", "brightness", s.brightness);
   await send("speed", "speed", s.speed);
-  if (s.screen === "marquee") {
-    const { text, points, color, background, rotation } = s;
-    await send("screen", "marquee", { text, points, color, background, rotation });
-  } else if (s.screen === "liquid") {
-    await send("screen", "liquid", s.liquid_color, s.liquid_level);
-  } else {
-    await send("screen", "stickman", s.stickman_color, s.stickman_objects);
+  // All of them, as a twist can bring up any.
+  await send("liquid", "liquid", s.liquid_color, s.liquid_level);
+  await send("stickman", "stickman", s.stickman_color, s.stickman_objects);
+  const { text, points, color, background, rotation } = s;
+  await send("marquee", "marquee", { text, points, color, background, rotation });
+  if (problem()) return;
+  await send("screen", "show", s.screen);
+  if (screenChosen && s === settings) {
+    screenChosen = false;
+    fileSaved = false;
   }
-  if (!saved && !problem && (finishing || performance.now() - changed > SETTLE)) {
+  if (!saved && (finishing || performance.now() - changed > SETTLE)) {
     await display.save();
     saved = s === settings;
   }
@@ -110,7 +133,7 @@ function clearPreview() {
 async function run() {
   for (let tries = 0; ;) {
     // Before closing, have the display save the last changes; try again if that goes wrong.
-    if (finishing && (saved || problem || tries++ === 5)) break;
+    if (finishing && (saved || problem() || tries++ === 5)) break;
     try {
       if (!display) {
         display = await Display.find();
@@ -145,14 +168,17 @@ async function run() {
 
 async function saveFile() {
   const s = settings;
-  await window.app.save(s);
-  fileSaved = s === settings;
+  const chosen = screenChosen;
+  await window.app.save({ ...s, screenChosen: chosen });
+  fileSaved = s === settings && chosen === screenChosen;
 }
 
 // ---- Start and end
 
 // Anything unusable in the file is ignored, as a control only takes values that fit it.
-for (const [name, value] of Object.entries(await window.app.load())) {
+const { screenChosen: waiting, ...stored } = await window.app.load();
+screenChosen = waiting === true;
+for (const [name, value] of Object.entries(stored)) {
   const control = form.elements[name];
   if (!control) continue;
   const before = control.value;

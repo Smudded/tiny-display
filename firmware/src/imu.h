@@ -1,10 +1,12 @@
-// The accelerometer half of the board's QMI8658 motion sensor.
+// The board's QMI8658 motion sensor: an accelerometer and a gyroscope.
 #pragma once
 #include <Wire.h>
 
 class Imu {
  public:
-  float x = 0, y = 0, z = 0;  // last reading in g, in the sensor's own directions
+  // Last reading, in the sensor's own directions.
+  float x = 0, y = 0, z = 0;              // g
+  float turnX = 0, turnY = 0, turnZ = 0;  // degrees/s
 
   bool begin() {
     Wire.begin(48, 47, 400000);
@@ -13,9 +15,10 @@ class Imu {
       uint8_t id = 0;
       if (read(0x00, &id, 1) && id == 0x05) {
         write(0x02, 0x40);  // CTRL1: auto-increment addresses, little-endian
-        write(0x03, 0x24);  // CTRL2: +-8 g, 500 Hz
-        write(0x06, 0x07);  // CTRL5: low-pass at about 67 Hz
-        write(0x08, 0x01);  // CTRL7: accelerometer on
+        write(0x03, 0x24);  // CTRL2: +-8 g, 448 Hz
+        write(0x04, 0x74);  // CTRL3: +-2048 degrees/s, 448 Hz
+        write(0x06, 0x77);  // CTRL5: low-pass for both at about 60 Hz
+        write(0x08, 0x03);  // CTRL7: both on
         return found = true;
       }
     }
@@ -28,11 +31,14 @@ class Imu {
   // At rest the sensor reads +1 g upwards, so the pull is the opposite of the reading. Measured on
   // the board: the sensor's x points to the left of the screen, its y down and its z at the viewer.
   void pull(float &gx, float &gy) {
-    int16_t raw[3];
+    int16_t raw[6];
     if (read(0x35, (uint8_t *)raw, sizeof raw)) {
       x = raw[0] / 4096.0f;
       y = raw[1] / 4096.0f;
       z = raw[2] / 4096.0f;
+      turnX = raw[3] / 16.0f;
+      turnY = raw[4] / 16.0f;
+      turnZ = raw[5] / 16.0f;
     }
     gx = x;
     gy = -y;

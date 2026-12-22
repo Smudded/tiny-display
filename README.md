@@ -9,6 +9,9 @@ A Mac app for editing what the display shows: a scrolling marquee, a liquid, or 
 straight. Plug the display in and change things; the app says when they are saved and it is safe to unplug.
 The display runs all of this by itself, and comes back with it whenever it gets power, from a computer or a charger.
 
+To change what it shows without a computer, twist it over and back twice, quickly, as if turning a key. Each double twist
+moves on to the next screen: marquee, liquid, stick figure. The display remembers the choice, and the app follows it.
+
 ```sh
 cd app
 npm install && npx install-electron

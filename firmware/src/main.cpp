@@ -3,7 +3,8 @@
 // Shows either pixels sent by the host over USB serial (see tinydisplay.py) or something of its
 // own: a scrolling message, or a simulation that follows the motion sensor, which is a liquid or a
 // stick figure trying to stand up straight. The host can have this setup saved in flash, and the
-// display then comes back with it whenever it gets power, with or without a host.
+// display then comes back with it whenever it gets power, with or without a host. A quick double
+// twist of the wrist moves on to the next of these screens.
 //
 // Packet, little-endian:
 //   "TDSP" | cmd u8 | arg u8 | x y w h u16 | payload_len u32 | payload_crc32 u32 | payload
@@ -23,6 +24,7 @@
 #include "marquee.h"
 #include "stickman.h"
 #include "store.h"
+#include "twist.h"
 
 static constexpr int WIDTH = 172, HEIGHT = 320;
 static constexpr size_t FRAME_BYTES = WIDTH * HEIGHT * 2;
@@ -100,13 +102,15 @@ enum Cmd : uint8_t {
   RAW = 1,        // rectangle of pixels
   ZLIB = 2,       // the same, compressed
   BACKLIGHT = 3,  // arg: brightness
-  LIQUID = 4,     // payload: red, green, blue, level in percent
+  LIQUID = 4,     // payload: red, green, blue, level in percent (*)
   SNAPSHOT = 5,   // reply line is followed by what the board draws at half size, big-endian RGB565
-  STICKMAN = 6,   // payload: red, green, blue, number of flying objects
-  MARQUEE = 7,    // payload: message, see marquee.h
+  STICKMAN = 6,   // payload: red, green, blue, number of flying objects (*)
+  MARQUEE = 7,    // payload: message, see marquee.h (*)
   SPEED = 8,      // payload: pixels per second the message moves, u16
   SAVE = 9,       // remember all of this except pixels from the host
+  SHOW = 10,      // arg: which of its own screens to show, see Show
 };
+// (*) also shows that screen, unless arg is 1
 
 static Display lcd;
 static uint8_t *rx, *pixels;
@@ -114,6 +118,7 @@ static uint8_t *messages[2];  // the marquee's message, and room to receive the 
 static int message = 0;       // which of them is in use
 static size_t messageLen = 0;
 static uint32_t messageCrc = 0;
+static bool messageStored = false;  // whether flash holds the same one
 
 enum class Show : uint8_t { HOST, LIQUID, STICKMAN, MARQUEE };  // stored in flash
 
@@ -135,11 +140,14 @@ static volatile Show show = Show::LIQUID;
 static volatile bool newMessage = false;  // asks simulateTask to switch to messages[message]
 static store::Config config, stored;
 static bool isStored = false;  // whether flash holds what stored says
+static volatile bool twisted = false;  // asks loop() for the next screen
+static uint32_t twists = 0, savePending = 0;
 // Timing of what the board draws; the counters start over whenever the host asks for them.
 static volatile uint32_t frames, lateFrames, slowestUs, frameUs, workUs, countedFrom;
 static volatile uint32_t drawUs;  // workUs and drawUs are the longest it took to prepare and to draw a frame;
                                   // both must stay below one refresh, 16.9 ms
 static Imu imu;
+static twist::Detector detector;
 static liquid::Simulation water;
 static liquid::Palette palette;
 static stickman::Simulation figure;
@@ -181,7 +189,7 @@ static void send(const void *data, size_t len) {
 }
 
 static void reply(const char *fmt, ...) {
-  char buf[200];
+  char buf[300];
   va_list ap;
   va_start(ap, fmt);
   int len = vsnprintf(buf, sizeof buf, fmt, ap);
@@ -244,7 +252,7 @@ static void draw(const Header &h) {
   reply("TDSP OK\n");
 }
 
-// Pass the config on to whatever uses it, and show what it says.
+// Pass the config on to whatever uses it.
 static void applyConfig() {
   const uint8_t *l = config.liquid, *s = config.stickman;
   xSemaphoreTake(lock, portMAX_DELAY);
@@ -254,7 +262,22 @@ static void applyConfig() {
   figure.setThings(s[3]);
   strip.setSpeed(config.speed);
   xSemaphoreGive(lock);
-  show = (Show)config.show;
+}
+
+// Returns false if there is nothing to show there.
+static bool showScreen(Show screen) {
+  if (screen == Show::HOST || screen > Show::MARQUEE || (screen == Show::MARQUEE && !messageLen)) return false;
+  config.show = (uint8_t)screen;
+  show = screen;
+  return true;
+}
+
+// The order is marquee, liquid, stick figure.
+static void nextScreen() {
+  const Show next = show == Show::LIQUID ? Show::STICKMAN : show == Show::STICKMAN ? Show::MARQUEE : Show::LIQUID;
+  if (!showScreen(next)) showScreen(Show::LIQUID);
+  twists++;
+  savePending = millis() | 1;
 }
 
 static void startMarquee(const Header &h) {
@@ -265,34 +288,33 @@ static void startMarquee(const Header &h) {
   message = !message;
   messageLen = h.len;
   messageCrc = h.crc;
+  messageStored = store::holdsMessage(messageLen, messageCrc);
   newMessage = true;
-  config.show = (uint8_t)Show::MARQUEE;
-  applyConfig();
   while (newMessage) delay(1);  // the old message is in use until then
+  if (h.arg != 1) showScreen(Show::MARQUEE);
   reply("TDSP OK\n");
 }
 
 static bool isSaved() {
-  return isStored && config == stored &&
-         (config.show != (uint8_t)Show::MARQUEE || store::holdsMessage(messageLen, messageCrc));
+  return isStored && config == stored && (messageStored || !messageLen);
 }
 
-static void save() {
+static bool save() {
+  savePending = 0;
+  if (isSaved()) return true;
   bool ok = true;
-  if (!isSaved()) {
-    // Everything stops while flash is written, so do it between two frames.
-    xSemaphoreTake(lock, portMAX_DELAY);
-    if (config.show == (uint8_t)Show::MARQUEE && !store::holdsMessage(messageLen, messageCrc))
-      ok = store::saveMessage(messages[message], messageLen, messageCrc, [] {
-        xSemaphoreGive(lock);
-        delay(20);
-        xSemaphoreTake(lock, portMAX_DELAY);
-      });
-    if (ok && !(isStored && config == stored)) ok = isStored = store::save(config);
-    if (ok) stored = config;
-    xSemaphoreGive(lock);
-  }
-  reply(ok ? "TDSP OK\n" : "TDSP ERR flash\n");
+  // Everything stops while flash is written, so do it between two frames.
+  xSemaphoreTake(lock, portMAX_DELAY);
+  if (messageLen && !messageStored)
+    ok = messageStored = store::saveMessage(messages[message], messageLen, messageCrc, [] {
+      xSemaphoreGive(lock);
+      delay(20);
+      xSemaphoreTake(lock, portMAX_DELAY);
+    });
+  if (ok && !(isStored && config == stored)) ok = isStored = store::save(config);
+  if (ok) stored = config;
+  xSemaphoreGive(lock);
+  return ok;
 }
 
 // Read the saved setup. Runs before the tasks exist.
@@ -305,17 +327,17 @@ static void restore() {
   config.speed = 90;
   isStored = store::load(config);
   stored = config;
-  if (config.show == (uint8_t)Show::MARQUEE) {
-    messageLen = store::loadMessage(messages[message], marquee::MAX_BYTES);
-    if (marquee::Strip::valid(messages[message], messageLen)) {
-      messageCrc = esp_rom_crc32_le(0, messages[message], messageLen);
-      strip.setSpeed(config.speed);
-      strip.open(messages[message]);
-    } else {
-      config.show = (uint8_t)Show::LIQUID;
-    }
+  messageLen = store::loadMessage(messages[message], marquee::MAX_BYTES);
+  if (marquee::Strip::valid(messages[message], messageLen)) {
+    messageCrc = esp_rom_crc32_le(0, messages[message], messageLen);
+    messageStored = true;
+    strip.setSpeed(config.speed);
+    strip.open(messages[message]);
+  } else {
+    messageLen = 0;
   }
-  if (config.show == (uint8_t)Show::HOST || config.show > (uint8_t)Show::MARQUEE) config.show = (uint8_t)Show::LIQUID;
+  applyConfig();
+  if (!showScreen((Show)config.show)) showScreen(Show::LIQUID);
 }
 
 static void copyRows(const uint16_t *from, int y0, int y1, int step, uint16_t *out) {
@@ -439,17 +461,17 @@ static __attribute__((noinline)) void stepStickman(float dt, float gx, float gy)
 }
 
 static __attribute__((noinline)) void stepMarquee(float dt) {
-  if (newMessage) {
-    xSemaphoreTake(frameDrawn, portMAX_DELAY);  // the old message may still be being drawn
-    strip.open(messages[message]);
-    xSemaphoreGive(frameDrawn);
-    newMessage = false;
-  }
   back->view = strip.step(dt);
 }
 
 static void simulateTask(void *) {
   for (;;) {
+    if (newMessage) {
+      xSemaphoreTake(frameDrawn, portMAX_DELAY);  // the old message may still be being drawn
+      strip.open(messages[message]);
+      xSemaphoreGive(frameDrawn);
+      newMessage = false;
+    }
     const Show now = show;
     if (now == Show::HOST) {
       vTaskDelay(20);
@@ -461,6 +483,7 @@ static void simulateTask(void *) {
     // Every frame is on screen for a whole number of refreshes, so step by exactly that.
     // Following the clock instead would make the motion jitter.
     const float dt = (frameUs > 25000 ? 2 : 1) / 59.2f;
+    if (detector.step(dt, imu.turnX, imu.turnY, imu.turnZ)) twisted = true;
     back->kind = now;
     if (now == Show::MARQUEE) stepMarquee(dt);
     else if (now == Show::STICKMAN) stepStickman(dt, gx, gy);
@@ -497,7 +520,6 @@ void setup() {
   strip.begin(slots);
   restore();
   lcd.setBrightness(config.brightness);
-  applyConfig();
   frameReady = xSemaphoreCreateBinary();
   frameDrawn = xSemaphoreCreateBinary();
   xSemaphoreGive(frameDrawn);
@@ -509,6 +531,11 @@ void setup() {
 
 void loop() {
   static Header h;
+  if (twisted) {
+    if (show != Show::HOST) nextScreen();
+    twisted = false;
+  }
+  if (savePending && millis() - savePending > 3000) save();
   if (!findMagic(h.magic)) return;
   if (!readExact(&h.cmd, sizeof h - 4, 500)) return;
   memset(h.magic, 0, 4);
@@ -535,10 +562,11 @@ void loop() {
       }
       static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee"};
       reply("TDSP OK %d %d uptime_ms=%lu showing=%s fps=%.1f late=%u slowest_ms=%.1f work_ms=%.1f draw_ms=%.1f "
-            "imu=%.2f,%.2f,%.2f saved=%d\n",
+            "imu=%.2f,%.2f,%.2f turn=%.0f,%.0f,%.0f twists=%u saved=%d\n",
             WIDTH, HEIGHT, (unsigned long)millis(), NAMES[(int)show],
             frames * 1e6f / (micros() - countedFrom), (unsigned)lateFrames, slowestUs / 1000.0f, workUs / 1000.0f,
-            drawUs / 1000.0f, imu.x, imu.y, imu.z, isSaved());
+            drawUs / 1000.0f, imu.x, imu.y, imu.z, imu.turnX, imu.turnY, imu.turnZ,
+            (unsigned)twists, isSaved());
       frames = lateFrames = slowestUs = workUs = drawUs = 0;
       countedFrom = micros();
       break;
@@ -559,8 +587,8 @@ void loop() {
         break;
       }
       memcpy(h.cmd == LIQUID ? config.liquid : config.stickman, rx, 4);
-      config.show = (uint8_t)(h.cmd == LIQUID ? Show::LIQUID : Show::STICKMAN);
       applyConfig();
+      if (h.arg != 1) showScreen(h.cmd == LIQUID ? Show::LIQUID : Show::STICKMAN);
       reply("TDSP OK\n");
       break;
     case MARQUEE:
@@ -573,14 +601,17 @@ void loop() {
       }
       memcpy(&config.speed, rx, 2);
       strip.setSpeed(config.speed);
-      if (!config.speed && show == Show::MARQUEE) {  // open it again, so that it rests at its beginning
+      if (!config.speed && messageLen) {  // open it again, so that it rests at its beginning
         newMessage = true;
         while (newMessage) delay(1);
       }
       reply("TDSP OK\n");
       break;
     case SAVE:
-      save();
+      reply(save() ? "TDSP OK\n" : "TDSP ERR flash\n");
+      break;
+    case SHOW:
+      reply(showScreen((Show)h.arg) ? "TDSP OK\n" : "TDSP ERR screen\n");
       break;
     case SNAPSHOT:
       sendSnapshot();

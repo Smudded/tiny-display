@@ -2,7 +2,9 @@
 
 export const USB_ID = { usbVendorId: 0x303a, usbProductId: 0x1001 }; // Espressif USB serial/JTAG
 export const BLOCK = 64, MAX_MESSAGE = 3_000_000; // as in firmware/src/marquee.h
-const INFO = 0, BACKLIGHT = 3, LIQUID = 4, SNAPSHOT = 5, STICKMAN = 6, MARQUEE = 7, SPEED = 8, SAVE = 9;
+const INFO = 0, BACKLIGHT = 3, LIQUID = 4, SNAPSHOT = 5, STICKMAN = 6, MARQUEE = 7, SPEED = 8, SAVE = 9, SHOW = 10;
+const KEEP = 1; // passes on what a screen looks like without showing it
+const SCREENS = { liquid: 1, stickman: 2, marquee: 3 };
 const NEWLINE = 10;
 
 const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
@@ -120,10 +122,17 @@ export class Display {
 
   info(timeout) { return this.#command(INFO, { timeout }); }
   brightness(percent) { return this.#command(BACKLIGHT, { arg: Math.round(percent * 2.55) }); }
-  liquid(color, level) { return this.#command(LIQUID, { payload: Uint8Array.of(...rgb(color), level) }); }
-  stickman(color, objects) { return this.#command(STICKMAN, { payload: Uint8Array.of(...rgb(color), objects) }); }
+  liquid(color, level) { return this.#command(LIQUID, { arg: KEEP, payload: Uint8Array.of(...rgb(color), level) }); }
+  stickman(color, objects) { return this.#command(STICKMAN, { arg: KEEP, payload: Uint8Array.of(...rgb(color), objects) }); }
   speed(pixelsPerSecond) { return this.#command(SPEED, { payload: Uint8Array.of(pixelsPerSecond & 255, pixelsPerSecond >> 8) }); }
-  marquee(message) { return this.#command(MARQUEE, { payload: message }); }
+  marquee(message) { return this.#command(MARQUEE, { arg: KEEP, payload: message }); }
+  show(screen) { return this.#command(SHOW, { arg: SCREENS[screen] }); }
+
+  // The screen it is showing, or null if it shows a picture from another program. A double twist changes it.
+  async showing() {
+    const screen = (await this.info()).match(/showing=(\w+)/)?.[1];
+    return screen in SCREENS ? screen : null;
+  }
 
   // Have the display remember its setup for when it has no computer.
   save() { return this.#command(SAVE, { timeout: 60000 }); }
