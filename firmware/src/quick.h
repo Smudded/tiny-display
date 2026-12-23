@@ -33,11 +33,17 @@ inline float overRoot(float v) {  // 1 / sqrt(v), for v > 0
   r += r * (0.5f - 0.5f * v * r * r);
   return r + r * (0.5f - 0.5f * v * r * r);
 }
+inline float roughOverRoot(float v) {  // to about 4 digits
+  float r;
+  asm("rsqrt0.s %0, %1" : "=f"(r) : "f"(v));
+  return r + r * (0.5f - 0.5f * v * r * r);
+}
 #else
 inline int roundUp(float v) { return (int)ceilf(v); }
 inline int roundDown(float v) { return (int)floorf(v); }
 inline float over(float v) { return 1 / v; }
 inline float overRoot(float v) { return 1 / sqrtf(v); }
+inline float roughOverRoot(float v) { return overRoot(v); }
 #endif
 
 inline float root(float v) { return v < 1e-12f ? 0 : v * overRoot(v); }
