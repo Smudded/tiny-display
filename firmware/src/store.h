@@ -17,10 +17,11 @@ struct Config {
   uint8_t maze[5];
   uint8_t unused2 = 0;
   uint8_t room[4];
+  uint8_t iridescent[20];
 
   bool operator==(const Config &o) const { return memcmp(this, &o, sizeof o) == 0; }
 };
-static_assert(sizeof(Config) == 24, "no padding, as it is compared byte by byte");
+static_assert(sizeof(Config) == 44, "no padding, as it is compared byte by byte");
 
 // Leaves config alone if nothing usable is stored, and those parts of it that are not.
 inline bool load(Config &config) {

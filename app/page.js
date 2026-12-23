@@ -1,9 +1,10 @@
 // The window: keeps the form, the settings file and the display in step.
-import { Display } from "./display.js";
+import { Display, TooOld } from "./display.js";
 import { TooLong, marqueeMessage } from "./marquee.js";
+import { PALETTES } from "./palettes.js";
 
 const SETTLE = 1000; // ms without changes before the display saves them, as that makes it pause
-const NUMERIC = new Set(["speed", "points", "brightness", "rotation", "liquid_level", "stickman_objects", "maze_size", "maze_holes", "room_tree"]);
+const NUMERIC = new Set(["speed", "points", "brightness", "rotation", "liquid_level", "stickman_objects", "maze_size", "maze_holes", "room_tree", "iridescent_detail", "iridescent_flow"]);
 
 const form = document.getElementById("form");
 const statusLine = document.getElementById("status");
@@ -12,7 +13,7 @@ const watching = document.getElementById("watching");
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 let settings;
-let changed = 0, fileSaved = true, saved = false, tooLong = null, finishing = false;
+let changed = 0, fileSaved = true, saved = false, tooLong = null, tooOld = false, finishing = false;
 let screenChosen = false; // whether a screen was chosen here that the display has not been told about
 let display = null, sent = {}, previewed = 0;
 
@@ -28,6 +29,7 @@ function decorate() {
   for (const input of form.querySelectorAll("input[type=range]"))
     input.closest("label").querySelector("output").textContent = input.value + input.dataset.unit;
   for (const group of form.querySelectorAll("[data-screen]")) group.hidden = group.dataset.screen !== settings.screen;
+  document.getElementById("palette").textContent = settings.palette;
   const wide = settings.screen === "marquee" && settings.rotation % 180 === 90;
   document.getElementById("device").className = "device " + (wide ? "wide" : "tall");
 }
@@ -44,10 +46,31 @@ form.addEventListener("input", ({ target }) => {
   if (target.name === "screen") screenChosen = true;
   formChanged();
 });
+// The palettes, to pick one or to flip through.
+const palettes = document.getElementById("palettes");
+for (const [name, colors] of Object.entries(PALETTES)) {
+  const label = document.createElement("label"), input = document.createElement("input"), swatch = document.createElement("span");
+  Object.assign(input, { type: "radio", name: "palette", value: name });
+  input.setAttribute("aria-label", name);
+  label.title = name;
+  swatch.style.background = `linear-gradient(120deg, ${[...colors, colors[0]].join(", ")})`;
+  label.append(input, swatch);
+  palettes.append(label);
+}
+form.elements.palette.value = Object.keys(PALETTES)[0];
+for (const button of document.querySelectorAll("[data-flip]"))
+  button.addEventListener("click", () => {
+    const names = Object.keys(PALETTES);
+    const at = names.indexOf(settings.palette) + Number(button.dataset.flip);
+    form.elements.palette.value = names[(at + names.length) % names.length];
+    formChanged();
+  });
+
 form.addEventListener("submit", (e) => e.preventDefault());
 
 // What keeps the display from showing the settings.
-const problem = () => (settings.screen === "marquee" ? tooLong : null);
+const problem = () => (settings.screen === "marquee" ? tooLong
+  : settings.screen === "iridescent" && tooOld ? "the display needs its new firmware for this" : null);
 
 function report(trouble) {
   const [message, bad] = trouble ? [`Cannot use the display: ${trouble}`, true]
@@ -72,6 +95,14 @@ async function send(kind, method, ...args) {
     } catch (e) {
       if (!(e instanceof TooLong)) throw e;
       tooLong = e.message;
+    }
+  } else if (method === "iridescent") {
+    try {
+      await display.iridescent(...args);
+      tooOld = false;
+    } catch (e) {
+      if (!(e instanceof TooOld)) throw e;
+      tooOld = true;
     }
   } else {
     await display[method](...args);
@@ -100,6 +131,7 @@ async function configure() {
   await send("stickman", "stickman", s.stickman_color, s.stickman_objects);
   await send("maze", "maze", s.maze_color, s.maze_size, s.maze_holes);
   await send("room", "room", s.room_color, s.room_tree);
+  await send("iridescent", "iridescent", PALETTES[s.palette], s.iridescent_detail, s.iridescent_flow);
   const { text, points, color, background, rotation } = s;
   await send("marquee", "marquee", { text, points, color, background, rotation });
   if (problem()) return;

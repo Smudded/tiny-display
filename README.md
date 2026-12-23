@@ -6,11 +6,11 @@ Uses a Waveshare ESP32-S3-LCD-1.47B (172x320, ST7789) as a small USB display.
 ## App
 
 A Mac app for editing what the display shows: a scrolling marquee, a liquid, a stick figure trying to stand up
-straight, a marble maze, or a room behind the glass. Plug the display in and change things; the app says when they are saved and it is safe to unplug.
+straight, a marble maze, a room behind the glass, or an iridescent film. Plug the display in and change things; the app says when they are saved and it is safe to unplug.
 The display runs all of this by itself, and comes back with it whenever it gets power, from a computer or a charger.
 
 To change what it shows without a computer, press its BOOT button for the next screen or RESET for the one before. The
-order is marquee, liquid, stick figure, maze, room. Twisting the display over and back twice, quickly, as if turning a key, also
+order is marquee, liquid, stick figure, maze, room, iridescent. Twisting the display over and back twice, quickly, as if turning a key, also
 moves on to the next. The display remembers the choice, and the app follows it.
 
 RESET restarts the display, so it takes a moment. Do not hold BOOT while pressing RESET or plugging in: the display then
@@ -28,6 +28,9 @@ begins with a list of them, if you would rather know. Its light is worked out be
 cd firmware
 c++ -std=c++17 -O3 tools/bake_room.cpp -o /tmp/bake_room -lpthread && /tmp/bake_room src/room.bin
 ```
+
+The iridescent film changes colour with the angle you hold it at, and swirls when you shake it. Flip through its palettes in
+the app. They are in `app/palettes.js`, six colours each; to add one, only the app has to be packaged again.
 
 ```sh
 cd app
@@ -73,10 +76,11 @@ what the display shows, except for which screen, which both take from the displa
 .venv/bin/python tinydisplay.py stickman --objects 8
 .venv/bin/python tinydisplay.py maze --size 3 --holes 6
 .venv/bin/python tinydisplay.py room --color "#7a4b5a" --tree
+.venv/bin/python tinydisplay.py iridescent --palette Aurora --detail 4
 .venv/bin/python tinydisplay.py brightness 50
 ```
 
-The last six are saved on the display. The others need the computer, and are gone when the power is.
+The last seven are saved on the display. The others need the computer, and are gone when the power is.
 
 From Python:
 

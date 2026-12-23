@@ -2,7 +2,7 @@
 //
 // Shows either pixels sent by the host over USB serial (see tinydisplay.py) or something of its
 // own: a scrolling message, or something that follows the motion sensor, which is a liquid, a stick
-// figure trying to stand up straight, a marble maze or a room behind the glass. The host can have this setup saved in flash,
+// figure trying to stand up straight, a marble maze, a room behind the glass or an iridescent film. The host can have this setup saved in flash,
 // and the display then comes back with it whenever it gets power, with or without a host. The
 // BOOT button or a quick double twist of the wrist moves on to the next of these screens, and the
 // RESET button to the one before.
@@ -23,6 +23,7 @@
 #include <utility>
 
 #include "imu.h"
+#include "iridescent.h"
 #include "liquid.h"
 #include "marquee.h"
 #include "maze.h"
@@ -117,6 +118,7 @@ enum Cmd : uint8_t {
   SHOW = 10,      // arg: which of its own screens to show, see Show
   MAZE = 11,      // payload: red, green, blue of the marble, size 1 to 5, number of holes (*)
   ROOM = 12,      // payload: red, green, blue of the wallpaper, 1 for a Christmas tree or 0 (*)
+  IRIDESCENT = 13,  // payload: red, green, blue of 6 colours, detail 1 to 5, flow 0 to 10 (*)
 };
 // (*) also shows that screen, unless arg is 1
 
@@ -128,7 +130,7 @@ static size_t messageLen = 0;
 static uint32_t messageCrc = 0;
 static bool messageStored = false;  // whether flash holds the same one
 
-enum class Show : uint8_t { HOST, LIQUID, STICKMAN, MARQUEE, MAZE, ROOM };  // stored in flash
+enum class Show : uint8_t { HOST, LIQUID, STICKMAN, MARQUEE, MAZE, ROOM, IRIDESCENT };  // stored in flash
 
 // What simulateTask hands over to be drawn. The pixels are made on the way to the display, except
 // those of the stick figure: that takes too long when everything lies in a heap. Of the room there is
@@ -140,6 +142,7 @@ struct Frame {
     const uint16_t *painted;
     marquee::View view;
     maze::View game;
+    const iridescent::View *film;
   };
   Frame() : kind(Show::LIQUID), field() {}
 };
@@ -176,7 +179,9 @@ static std::atomic<bool> roomWanted, roomCopied;  // ask for a copy of the room 
 static liquid::Palette palette;
 static stickman::Simulation figure;
 static stickman::Painter painter;
-static uint16_t *paintings[2];
+static uint16_t *paintings[2];  // the iridescent film keeps its views there too
+static_assert(sizeof(iridescent::View) <= FRAME_BYTES, "paintings");
+static iridescent::Film film;
 static marquee::Strip strip;
 static maze::Game labyrinth;
 static room::Room parlour;
@@ -284,7 +289,7 @@ static void draw(const Header &h) {
 
 // Pass the config on to whatever uses it.
 static void applyConfig() {
-  const uint8_t *l = config.liquid, *s = config.stickman, *m = config.maze, *r = config.room;
+  const uint8_t *l = config.liquid, *s = config.stickman, *m = config.maze, *r = config.room, *i = config.iridescent;
   xSemaphoreTake(lock, portMAX_DELAY);
   palette.set(l[0], l[1], l[2], true);
   painter.set(s[0], s[1], s[2], true);
@@ -293,12 +298,13 @@ static void applyConfig() {
   labyrinth.setColor(m[0], m[1], m[2]);
   labyrinth.setLayout(m[3], m[4]);
   parlour.set(r[0], r[1], r[2], r[3]);
+  film.set(i, i[18], i[19]);
   xSemaphoreGive(lock);
 }
 
 // Returns false if there is nothing to show there.
 static bool showScreen(Show screen) {
-  if (screen == Show::HOST || screen > Show::ROOM || (screen == Show::MARQUEE && !messageLen)) return false;
+  if (screen == Show::HOST || screen > Show::IRIDESCENT || (screen == Show::MARQUEE && !messageLen)) return false;
   config.show = (uint8_t)screen;
   show = screen;
   return true;
@@ -306,7 +312,7 @@ static bool showScreen(Show screen) {
 
 // by: 1 for the next screen, -1 for the one before.
 static void changeScreen(int by) {
-  static const Show ORDER[] = {Show::MARQUEE, Show::LIQUID, Show::STICKMAN, Show::MAZE, Show::ROOM};
+  static const Show ORDER[] = {Show::MARQUEE, Show::LIQUID, Show::STICKMAN, Show::MAZE, Show::ROOM, Show::IRIDESCENT};
   constexpr int COUNT = sizeof ORDER / sizeof *ORDER;
   int at = 0;
   while (ORDER[at] != (Show)config.show) at++;
@@ -357,11 +363,14 @@ static void restore() {
   config.show = (uint8_t)Show::LIQUID;
   config.brightness = 200;
   const uint8_t liquid[] = {0x1e, 0x90, 0xff, 40}, stickman[] = {0xf4, 0xf1, 0xe8, 5},
-                maze[] = {0x3d, 0x8b, 0xff, 2, 4}, room[] = {0x4f, 0x7f, 0x78, 0};
+                maze[] = {0x3d, 0x8b, 0xff, 2, 4}, room[] = {0x4f, 0x7f, 0x78, 0},
+                iridescent[] = {0xff, 0x5f, 0xa2, 0xff, 0xd3, 0x6e, 0x6e, 0xf3, 0xc5, 0x3f,
+                                0xa9, 0xff, 0x8a, 0x5c, 0xff, 0xff, 0x8b, 0xe0, 3,    4};
   memcpy(config.liquid, liquid, 4);
   memcpy(config.stickman, stickman, 4);
   memcpy(config.maze, maze, 5);
   memcpy(config.room, room, 4);
+  memcpy(config.iridescent, iridescent, 20);
   config.speed = 90;
   isStored = store::load(config);
   stored = config;
@@ -400,6 +409,7 @@ static void render(const Frame &f, int y0, int y1, int step, uint16_t *out) {
   if (f.kind == Show::MARQUEE) strip.render(f.view, y0, y1, step, out);
   else if (f.kind == Show::STICKMAN) copyRows(f.painted, y0, y1, step, out);
   else if (f.kind == Show::MAZE) labyrinth.render(f.game, y0, y1, step, out);
+  else if (f.kind == Show::IRIDESCENT) film.render(*f.film, y0, y1, step, out);
   else palette.render(f.field, y0, y1, step, out);
 }
 
@@ -643,6 +653,12 @@ static __attribute__((noinline)) void stepRoom(float dt, bool entering) {
   parlour.step(dt, {{imu.x, -imu.y, imu.z}, {-imu.turnX * RADIANS, imu.turnY * RADIANS, -imu.turnZ * RADIANS}});
 }
 
+static __attribute__((noinline)) void stepIridescent(float dt, float gx, float gy) {
+  auto *const view = reinterpret_cast<iridescent::View *>(paintings[back - buffers]);
+  film.step(dt, gx, gy, imu.ok() ? imu.z : 0, *view);
+  back->film = view;
+}
+
 // Called for every frame, which is often enough to notice a quick tap.
 static void watchButton() {
   static int released = 0;  // for how long; when let go, the contacts can bounce
@@ -684,6 +700,7 @@ static void simulateTask(void *) {
     else if (now == Show::STICKMAN) stepStickman(dt, gx, gy);
     else if (now == Show::MAZE) stepMaze(dt, gx, gy, entering);
     else if (now == Show::ROOM) stepRoom(dt, entering);
+    else if (now == Show::IRIDESCENT) stepIridescent(dt, gx, gy);
     else stepLiquid(dt, gx, gy);
     const uint32_t took = micros() - start;
     if (took > workUs) workUs = took;
@@ -729,6 +746,7 @@ void setup() {
   lock = xSemaphoreCreateMutex();
   strip.begin(slots);
   labyrinth.begin(board, esp_random());
+  film.begin();
   restore();
   lcd.setBrightness(config.brightness);
   frameReady = xSemaphoreCreateBinary();
@@ -783,7 +801,7 @@ void loop() {
         float gx, gy;
         imu.pull(gx, gy);
       }
-      static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee", "maze", "room"};
+      static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee", "maze", "room", "iridescent"};
       reply("TDSP OK %d %d uptime_ms=%lu showing=%s fps=%.1f late=%u slowest_ms=%.1f work_ms=%.1f draw_ms=%.1f "
             "imu=%.2f,%.2f,%.2f turn=%.0f,%.0f,%.0f twists=%u presses=%u knocks=%u reset=%d saved=%d\n",
             WIDTH, HEIGHT, (unsigned long)millis(), NAMES[(int)show],
@@ -832,6 +850,16 @@ void loop() {
       memcpy(config.room, rx, 4);
       applyConfig();
       if (h.arg != 1) showScreen(Show::ROOM);
+      reply("TDSP OK\n");
+      break;
+    case IRIDESCENT:
+      if (h.len != 20) {
+        reply("TDSP ERR size\n");
+        break;
+      }
+      memcpy(config.iridescent, rx, 20);
+      applyConfig();
+      if (h.arg != 1) showScreen(Show::IRIDESCENT);
       reply("TDSP OK\n");
       break;
     case MARQUEE:

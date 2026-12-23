@@ -7,10 +7,12 @@
 """
 import argparse
 import errno
+import json
 import struct
 import sys
 import time
 import zlib
+from pathlib import Path
 
 try:
     import fcntl
@@ -24,7 +26,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps, ImageSequence
 from serial.tools import list_ports
 
 WIDTH, HEIGHT = 172, 320
-INFO, RAW, ZLIB, BACKLIGHT, LIQUID, SNAPSHOT, STICKMAN, MARQUEE, SPEED, SAVE, SHOW, MAZE, ROOM = range(13)
+INFO, RAW, ZLIB, BACKLIGHT, LIQUID, SNAPSHOT, STICKMAN, MARQUEE, SPEED, SAVE, SHOW, MAZE, ROOM, IRIDESCENT = range(14)
 BLOCK, MAX_MESSAGE = 64, 3_000_000  # as in marquee.h
 USB_ID = (0x303A, 0x1001)  # Espressif USB serial/JTAG
 
@@ -35,6 +37,12 @@ class DisplayError(RuntimeError):
 
 class TooLong(ValueError):
     pass
+
+
+def palettes():
+    """The colours of the iridescent screen, by name, from the app."""
+    text = (Path(__file__).parent / "app" / "palettes.js").read_text(encoding="utf-8")
+    return json.loads(text[text.index("{"):text.rindex("}") + 1])
 
 
 def rgb565(image):
@@ -131,6 +139,14 @@ class TinyDisplay:
         """Switch to the board's room behind the glass; color is the wallpaper's, tree swaps the plant for a Christmas tree."""
         self._last = None
         self._command(ROOM, payload=bytes((*ImageColor.getrgb(color)[:3], tree)))
+
+    def iridescent(self, colors, detail=3, flow=4):
+        """Switch to the board's iridescent film; colors are the six it goes round through, detail is 1 to 5, flow 0 to 10."""
+        if len(colors) != 6:
+            raise ValueError("a palette has six colours")
+        self._last = None
+        stops = [v for c in colors for v in ImageColor.getrgb(c)[:3]]
+        self._command(IRIDESCENT, payload=bytes((*stops, detail, flow)))
 
     def marquee(self, strip):
         """Scroll an image across the display forever, which the board does by itself.
@@ -299,7 +315,7 @@ def main():
     p = sub.add_parser("image", help="show an image or animated GIF")
     p.add_argument("path")
     p.add_argument("--once", action="store_true", help="play a GIF once instead of looping")
-    p = sub.add_parser("marquee", help="scroll text; this and the next four are remembered without a computer")
+    p = sub.add_parser("marquee", help="scroll text; this and the next five are remembered without a computer")
     p.add_argument("text")
     p.add_argument("--color", default="#ffb000")
     p.add_argument("--background", default="#000000")
@@ -318,6 +334,11 @@ def main():
     p = sub.add_parser("room", help="look around in a room by tilting the display")
     p.add_argument("--color", default="#4f7f78", help="of the wallpaper")
     p.add_argument("--tree", action="store_true", help="a Christmas tree instead of the plant")
+    p = sub.add_parser("iridescent", help="show an iridescent film that follows the tilt")
+    p.add_argument("--palette", default="Soap bubble", choices=palettes(), metavar="NAME",
+                   help="one of: " + ", ".join(palettes()))
+    p.add_argument("--detail", type=int, default=3, choices=range(1, 6), metavar="1-5")
+    p.add_argument("--flow", type=int, default=4, choices=range(0, 11), metavar="0-10")
     p = sub.add_parser("brightness", help="set the backlight, 0-100")
     p.add_argument("percent", type=int)
     args = parser.parse_args()
@@ -344,6 +365,8 @@ def main():
                 d.maze(args.color, args.size, args.holes)
             elif args.command == "room":
                 d.room(args.color, args.tree)
+            elif args.command == "iridescent":
+                d.iridescent(palettes()[args.palette], args.detail, args.flow)
             elif args.command == "brightness":
                 d.brightness(args.percent)
             elif args.command == "bench":
@@ -352,7 +375,7 @@ def main():
                 while True:
                     d.show(clock_image(d.size))
                     time.sleep(1 - time.time() % 1)
-            if args.command in ("marquee", "liquid", "stickman", "maze", "room", "brightness"):
+            if args.command in ("marquee", "liquid", "stickman", "maze", "room", "iridescent", "brightness"):
                 d.save()
     except KeyboardInterrupt:
         pass

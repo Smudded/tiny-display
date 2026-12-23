@@ -47,13 +47,21 @@
   [hidden] { display: none !important; }
   .note { margin: 0; color: var(--quiet); }
   .shared { border-top: 1px solid var(--line); padding-top: 20px; }
-  .picker { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
+  .picker { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
   .picker legend { font-weight: 550; padding: 0; margin-bottom: 6px; }
   .picker label { cursor: pointer; display: grid; position: relative; }
   .picker input { position: absolute; opacity: 0; }
   .picker span { padding: 10px 4px; text-align: center; border: 1px solid var(--line); border-radius: 8px; display: grid; place-items: center; }
   .picker input:checked + span { background: var(--accent); border-color: var(--accent); color: var(--panel); }
   .picker input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .flip { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .flip output { font-weight: 550; color: inherit; }
+  .flip button { width: 48px; height: 44px; font: inherit; font-size: 20px; color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+  .flip button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .swatches { grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .swatches span { height: 44px; padding: 0; }
+  .swatches input:checked + span { border-color: var(--panel); outline: 3px solid var(--accent); }
+  .swatches input:focus-visible + span { outline-width: 5px; }
   .range span { display: flex; justify-content: space-between; }
   output { font-weight: 400; color: var(--quiet); font-variant-numeric: tabular-nums; }
   input[type=range] { width: 100%; margin: 10px 0 0; accent-color: var(--accent); }
@@ -64,7 +72,6 @@
   @media (max-width: 480px) {
     .grid { grid-template-columns: 1fr; }
     .stage { height: auto; min-height: 220px; }
-    .picker { grid-template-columns: repeat(3, 1fr); }
   }
   .android body { padding: 20px 16px 24px; }
   .android .titlebar { display: none; } /* it has its own bar above the page */
@@ -88,6 +95,7 @@
       <label><input type="radio" name="screen" value="stickman"><span>Stick figure</span></label>
       <label><input type="radio" name="screen" value="maze"><span>Maze</span></label>
       <label><input type="radio" name="screen" value="room"><span>Room</span></label>
+      <label><input type="radio" name="screen" value="iridescent"><span>Iridescent</span></label>
     </fieldset>
 
     <div class="grid" data-screen="marquee" hidden>
@@ -136,6 +144,18 @@
         </select>
       </label>
       <label class="color">Wallpaper <input type="color" name="room_color" value="#4f7f78"></label>
+    </div>
+
+    <div class="grid" data-screen="iridescent" hidden>
+      <p class="full note">Tilt the display to shift its colours and the light on its folds. Shake it to stir them up.</p>
+      <div class="full flip">
+        <button type="button" data-flip="-1" aria-label="Previous palette">‹</button>
+        <output id="palette"></output>
+        <button type="button" data-flip="1" aria-label="Next palette">›</button>
+      </div>
+      <fieldset class="full picker swatches" id="palettes"><legend>Palette</legend></fieldset>
+      <label class="range"><span>Detail <output></output></span><input type="range" name="iridescent_detail" min="1" max="5" step="1" value="3" data-unit=" of 5"></label>
+      <label class="range"><span>Flow <output></output></span><input type="range" name="iridescent_flow" min="0" max="10" step="1" value="4" data-unit=" of 10"></label>
     </div>
 
     <label class="range shared"><span>Brightness <output></output></span><input type="range" name="brightness" min="5" max="100" step="5" value="80" data-unit="%"></label>
