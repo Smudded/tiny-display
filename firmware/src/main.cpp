@@ -124,6 +124,7 @@ enum Cmd : uint8_t {
 
 static Display lcd;
 static uint8_t *rx, *pixels;
+static tinfl_decompressor *unpacker;  // for what the host sends
 static uint8_t *messages[2];  // the marquee's message, and room to receive the next
 static int message = 0;       // which of them is in use
 static size_t messageLen = 0;
@@ -146,6 +147,8 @@ struct Frame {
   };
   Frame() : kind(Show::LIQUID), field() {}
 };
+
+static Frame *snapshot;  // the frame that sendSnapshot() is drawing again
 
 static SemaphoreHandle_t lock;  // guards the display, the colours and the front frame
 static SemaphoreHandle_t frameReady, frameDrawn;
@@ -266,9 +269,8 @@ static void draw(const Header &h) {
   const uint8_t *src = rx;
   size_t got = h.len;
   if (h.cmd == ZLIB) {
-    static tinfl_decompressor state;
     size_t outLen = want;
-    const tinfl_status st = inflate(state, rx, h.len, pixels, outLen);
+    const tinfl_status st = inflate(*unpacker, rx, h.len, pixels, outLen);
     if (st != TINFL_STATUS_DONE) {
       reply("TDSP ERR inflate %d\n", (int)st);
       return;
@@ -415,7 +417,7 @@ static void render(const Frame &f, int y0, int y1, int step, uint16_t *out) {
 
 static void sendSnapshot() {
   constexpr size_t bytes = (WIDTH / 2) * (HEIGHT / 2) * 2;
-  static Frame copy;
+  Frame &copy = *snapshot;
   copy.kind = Show::ROOM;
   while (show != Show::ROOM && copy.kind == Show::ROOM) {
     xSemaphoreTake(lock, portMAX_DELAY);
@@ -722,6 +724,8 @@ static void simulateTask(void *) {
 void setup() {
   rx = (uint8_t *)ps_malloc(FRAME_BYTES);
   pixels = (uint8_t *)ps_malloc(FRAME_BYTES);
+  unpacker = (tinfl_decompressor *)ps_malloc(sizeof(tinfl_decompressor));
+  if (void *const p = ps_malloc(sizeof(Frame))) snapshot = new (p) Frame();
   for (uint8_t *&m : messages) m = (uint8_t *)ps_malloc(marquee::MAX_BYTES);
   for (uint16_t *&p : paintings) p = (uint16_t *)ps_malloc(FRAME_BYTES);
   auto *board = (uint16_t *)ps_malloc(FRAME_BYTES);
@@ -733,7 +737,7 @@ void setup() {
 
   lcd.init();
   lcd.fillScreen(TFT_BLACK);
-  if (!rx || !pixels || !messages[0] || !messages[1] || !paintings[0] || !paintings[1] || !board || !slots ||
+  if (!rx || !pixels || !unpacker || !snapshot || !messages[0] || !messages[1] || !paintings[0] || !paintings[1] || !board || !slots ||
       !roomBaked || !roomLists || !roomSlow) {
     lcd.setBrightness(200);
     lcd.drawString("no PSRAM", 10, 10);
