@@ -244,11 +244,13 @@ class Simulation {
       p.at += p.speed * dt;
       p.speed = p.speed * (1 - 3 * dt);
     }
+    burst.age += dt;
   }
 
   void draw(Scene &s) const {
     s.clear();
     for (int i = 0; i < count; i++) drawThing(s, i);
+    drawBurst(s);
     drawFigure(s);
     for (const Puff &p : puffs)
       if (p.life > 0) s.dot(p.at, 2 + (0.6f - p.life) * 7, DUST, (int)(p.life * 45));
@@ -311,6 +313,12 @@ class Simulation {
     float life;
   };
 
+  struct Burst {
+    static constexpr float LASTS = 0.4f;
+    Vec at, away;  // where he was hit, and the direction it came from
+    float age;
+  };
+
   struct Foot {
     Vec at, from;
     float step;  // progress of a step, 1 = on the ground
@@ -323,6 +331,7 @@ class Simulation {
   volatile int wanted = 5;  // may be set from another task
   Puff puffs[14] = {};
   int nextPuff = 0;
+  Burst burst = {{0, 0}, {1, 0}, Burst::LASTS};
 
   float time = 0;
   Vec quick = {0, 1}, slow = {0, 1};  // the pull, smoothed over a short and a longer time
@@ -840,6 +849,7 @@ class Simulation {
         offended = 2;
         fall();
         bumped = 1;
+        burst = {a.p + d * k + n * part.r, n, 0};
         for (int i = 0; i < 4; i++) puff(a.p + d * k + n * part.r, {random(-70, 70), random(-70, 70)});
       } else if (speed > 110) {
         offended = fmaxf(offended, 1);
@@ -865,6 +875,27 @@ class Simulation {
       s.line(c - d * 0.8f, c + d * 0.8f, 1.3f, SHADE, 13);
       s.dot(c + Vec{-t.size, -t.size} * 0.38f, t.size * 0.2f, INK, 20);
     }
+  }
+
+  // The jagged star of a comic book, where something knocked him down. It jumps out, and fades
+  // while sparks fly on.
+  void drawBurst(Scene &s) const {
+    const float t = burst.age / Burst::LASTS;
+    if (t >= 1) return;
+    constexpr int SPIKES = 9;
+    const float grown = 1 - (1 - t) * (1 - t) * (1 - t), size = 14 + 20 * grown;
+    const int alpha = (int)(32 * fminf(1, 2 * (1 - t)));
+    const Vec x = burst.away, y = {-x.y, x.x};
+    // Every other corner is a tip, and every other tip a shorter one. The first points away from him.
+    auto corner = [&](int i, float r) {
+      const float a = i * (3.14159f / SPIKES);
+      return burst.at + (x * cosf(a) + y * sinf(a)) * r;
+    };
+    auto edge = [&](int i) { return corner(i, size * (i & 1 ? 0.55f : i & 2 ? 0.8f : 1)); };
+    if (t < 0.25f) s.dot(burst.at, size * 0.5f, INK, (int)(32 * (1 - 4 * t)));  // a flash
+    for (int i = 0; i < 2 * SPIKES; i++) s.line(edge(i), edge((i + 1) % (2 * SPIKES)), 1.5f, THING + 1, alpha);
+    for (int i = 1; i < 2 * SPIKES; i += 2)
+      s.line(corner(i, size * (0.8f + 0.4f * t)), corner(i, size * (1 + 0.4f * t)), 1, INK, alpha);
   }
 
   void drawFigure(Scene &s) const {
