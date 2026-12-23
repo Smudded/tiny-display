@@ -50,7 +50,7 @@
   [hidden] { display: none !important; }
   .note { margin: 0; color: var(--quiet); }
   .shared { border-top: 1px solid var(--line); padding-top: 20px; }
-  .picker { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  .picker { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
   .picker legend { font-weight: 550; padding: 0; margin-bottom: 6px; }
   .picker label { cursor: pointer; display: grid; position: relative; }
   .picker input { position: absolute; opacity: 0; }
@@ -84,6 +84,7 @@
       <label><input type="radio" name="screen" value="liquid"><span>Liquid</span></label>
       <label><input type="radio" name="screen" value="stickman"><span>Stick figure</span></label>
       <label><input type="radio" name="screen" value="maze"><span>Maze</span></label>
+      <label><input type="radio" name="screen" value="room"><span>Room</span></label>
     </fieldset>
 
     <div class="grid" data-screen="marquee" hidden>
@@ -121,6 +122,17 @@
       <label class="range"><span>Maze size <output></output></span><input type="range" name="maze_size" min="1" max="5" step="1" value="2" data-unit=" of 5"></label>
       <label class="range"><span>Holes, up to <output></output></span><input type="range" name="maze_holes" min="0" max="12" step="1" value="4" data-unit=""></label>
       <label class="color">Marble <input type="color" name="maze_color" value="#3d8bff"></label>
+    </div>
+
+    <div class="grid" data-screen="room" hidden>
+      <p class="full note">Hold the display upright and tilt it to look around in the room, or knock on it to switch the lamp. Somebody lives there, and a few things only happen now and then, in the dark, or where you have to look for them.</p>
+      <label>By the window
+        <select name="room_tree">
+          <option value="0">Potted plant</option>
+          <option value="1">Christmas tree</option>
+        </select>
+      </label>
+      <label class="color">Wallpaper <input type="color" name="room_color" value="#4f7f78"></label>
     </div>
 
     <label class="range shared"><span>Brightness <output></output></span><input type="range" name="brightness" min="5" max="100" step="5" value="80" data-unit="%"></label>

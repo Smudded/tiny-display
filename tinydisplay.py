@@ -24,7 +24,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps, ImageSequence
 from serial.tools import list_ports
 
 WIDTH, HEIGHT = 172, 320
-INFO, RAW, ZLIB, BACKLIGHT, LIQUID, SNAPSHOT, STICKMAN, MARQUEE, SPEED, SAVE, SHOW, MAZE = range(12)
+INFO, RAW, ZLIB, BACKLIGHT, LIQUID, SNAPSHOT, STICKMAN, MARQUEE, SPEED, SAVE, SHOW, MAZE, ROOM = range(13)
 BLOCK, MAX_MESSAGE = 64, 3_000_000  # as in marquee.h
 USB_ID = (0x303A, 0x1001)  # Espressif USB serial/JTAG
 
@@ -126,6 +126,11 @@ class TinyDisplay:
         """Switch to the board's marble maze; size is 1 to 5, holes 0 to 12, and color is the marble's."""
         self._last = None
         self._command(MAZE, payload=bytes((*ImageColor.getrgb(color)[:3], size, holes)))
+
+    def room(self, color="#4f7f78", tree=False):
+        """Switch to the board's room behind the glass; color is the wallpaper's, tree swaps the plant for a Christmas tree."""
+        self._last = None
+        self._command(ROOM, payload=bytes((*ImageColor.getrgb(color)[:3], tree)))
 
     def marquee(self, strip):
         """Scroll an image across the display forever, which the board does by itself.
@@ -310,6 +315,9 @@ def main():
     p.add_argument("--color", default="#3d8bff")
     p.add_argument("--size", type=int, default=2, choices=range(1, 6), metavar="1-5")
     p.add_argument("--holes", type=int, default=4, choices=range(0, 13), metavar="0-12")
+    p = sub.add_parser("room", help="look around in a room by tilting the display")
+    p.add_argument("--color", default="#4f7f78", help="of the wallpaper")
+    p.add_argument("--tree", action="store_true", help="a Christmas tree instead of the plant")
     p = sub.add_parser("brightness", help="set the backlight, 0-100")
     p.add_argument("percent", type=int)
     args = parser.parse_args()
@@ -334,6 +342,8 @@ def main():
                 d.stickman(args.color, args.objects)
             elif args.command == "maze":
                 d.maze(args.color, args.size, args.holes)
+            elif args.command == "room":
+                d.room(args.color, args.tree)
             elif args.command == "brightness":
                 d.brightness(args.percent)
             elif args.command == "bench":
@@ -342,7 +352,7 @@ def main():
                 while True:
                     d.show(clock_image(d.size))
                     time.sleep(1 - time.time() % 1)
-            if args.command in ("marquee", "liquid", "stickman", "maze", "brightness"):
+            if args.command in ("marquee", "liquid", "stickman", "maze", "room", "brightness"):
                 d.save()
     except KeyboardInterrupt:
         pass

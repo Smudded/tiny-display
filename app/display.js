@@ -2,9 +2,9 @@
 
 export const USB_ID = { usbVendorId: 0x303a, usbProductId: 0x1001 }; // Espressif USB serial/JTAG
 export const BLOCK = 64, MAX_MESSAGE = 3_000_000; // as in firmware/src/marquee.h
-const INFO = 0, BACKLIGHT = 3, LIQUID = 4, SNAPSHOT = 5, STICKMAN = 6, MARQUEE = 7, SPEED = 8, SAVE = 9, SHOW = 10, MAZE = 11;
+const INFO = 0, BACKLIGHT = 3, LIQUID = 4, SNAPSHOT = 5, STICKMAN = 6, MARQUEE = 7, SPEED = 8, SAVE = 9, SHOW = 10, MAZE = 11, ROOM = 12;
 const KEEP = 1; // passes on what a screen looks like without showing it
-const SCREENS = { liquid: 1, stickman: 2, marquee: 3, maze: 4 };
+const SCREENS = { liquid: 1, stickman: 2, marquee: 3, maze: 4, room: 5 };
 const NEWLINE = 10;
 
 const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
@@ -125,6 +125,7 @@ export class Display {
   liquid(color, level) { return this.#command(LIQUID, { arg: KEEP, payload: Uint8Array.of(...rgb(color), level) }); }
   stickman(color, objects) { return this.#command(STICKMAN, { arg: KEEP, payload: Uint8Array.of(...rgb(color), objects) }); }
   maze(color, size, holes) { return this.#command(MAZE, { arg: KEEP, payload: Uint8Array.of(...rgb(color), size, holes) }); }
+  room(wallpaper, tree) { return this.#command(ROOM, { arg: KEEP, payload: Uint8Array.of(...rgb(wallpaper), tree) }); }
   speed(pixelsPerSecond) { return this.#command(SPEED, { payload: Uint8Array.of(pixelsPerSecond & 255, pixelsPerSecond >> 8) }); }
   marquee(message) { return this.#command(MARQUEE, { arg: KEEP, payload: message }); }
   show(screen) { return this.#command(SHOW, { arg: SCREENS[screen] }); }

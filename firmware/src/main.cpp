@@ -2,7 +2,7 @@
 //
 // Shows either pixels sent by the host over USB serial (see tinydisplay.py) or something of its
 // own: a scrolling message, or something that follows the motion sensor, which is a liquid, a stick
-// figure trying to stand up straight or a marble maze. The host can have this setup saved in flash,
+// figure trying to stand up straight, a marble maze or a room behind the glass. The host can have this setup saved in flash,
 // and the display then comes back with it whenever it gets power, with or without a host. The
 // BOOT button or a quick double twist of the wrist moves on to the next of these screens, and the
 // RESET button to the one before.
@@ -18,12 +18,15 @@
 #include <hal/usb_serial_jtag_ll.h>
 #include <rom/miniz.h>
 
+#include <atomic>
+#include <new>
 #include <utility>
 
 #include "imu.h"
 #include "liquid.h"
 #include "marquee.h"
 #include "maze.h"
+#include "room.h"
 #include "stickman.h"
 #include "store.h"
 #include "twist.h"
@@ -113,6 +116,7 @@ enum Cmd : uint8_t {
   SAVE = 9,       // remember all of this except pixels from the host
   SHOW = 10,      // arg: which of its own screens to show, see Show
   MAZE = 11,      // payload: red, green, blue of the marble, size 1 to 5, number of holes (*)
+  ROOM = 12,      // payload: red, green, blue of the wallpaper, 1 for a Christmas tree or 0 (*)
 };
 // (*) also shows that screen, unless arg is 1
 
@@ -124,10 +128,11 @@ static size_t messageLen = 0;
 static uint32_t messageCrc = 0;
 static bool messageStored = false;  // whether flash holds the same one
 
-enum class Show : uint8_t { HOST, LIQUID, STICKMAN, MARQUEE, MAZE };  // stored in flash
+enum class Show : uint8_t { HOST, LIQUID, STICKMAN, MARQUEE, MAZE, ROOM };  // stored in flash
 
 // What simulateTask hands over to be drawn. The pixels are made on the way to the display, except
-// those of the stick figure: that takes too long when everything lies in a heap.
+// those of the stick figure: that takes too long when everything lies in a heap. Of the room there is
+// only one, see drawRoom().
 struct Frame {
   Show kind;
   union {
@@ -154,13 +159,31 @@ static volatile uint32_t drawUs;  // workUs and drawUs are the longest it took t
                                   // both must stay below one refresh, 16.9 ms
 static Imu imu;
 static twist::Detector detector;
-static liquid::Simulation water;
+// Fast memory is scarce, so the liquid and the room use the same. Only simulateTask touches it.
+static constexpr int ROOM_ROWS = room::Canvas::STRIP, ROOM_STRIPS = HEIGHT / ROOM_ROWS;
+struct RoomMemory {
+  room::Canvas::Fast fast;
+  alignas(4) uint16_t strips[4][WIDTH * ROOM_ROWS];
+};
+static union Shared {
+  liquid::Simulation water;
+  RoomMemory room;
+  Shared() : water() {}
+} shared;
+static_assert(sizeof(RoomMemory) <= sizeof(liquid::Simulation), "the room should not need more than the liquid");
+static bool roomHasIt = false;
+static std::atomic<bool> roomWanted, roomCopied;  // ask for a copy of the room in pixels; and it is being made
 static liquid::Palette palette;
 static stickman::Simulation figure;
 static stickman::Painter painter;
 static uint16_t *paintings[2];
 static marquee::Strip strip;
 static maze::Game labyrinth;
+static room::Room parlour;
+static uint8_t *roomBaked;
+static room::Canvas::Lists *roomLists;
+static room::Canvas::Slow *roomSlow;
+extern const uint8_t ROOM_START[] asm("_binary_src_room_bin_start"), ROOM_END[] asm("_binary_src_room_bin_end");
 static Frame buffers[2], *front = &buffers[0], *back = &buffers[1];
 
 // The USB FIFO is polled directly. Unread data makes the hardware hold off the
@@ -261,21 +284,21 @@ static void draw(const Header &h) {
 
 // Pass the config on to whatever uses it.
 static void applyConfig() {
-  const uint8_t *l = config.liquid, *s = config.stickman, *m = config.maze;
+  const uint8_t *l = config.liquid, *s = config.stickman, *m = config.maze, *r = config.room;
   xSemaphoreTake(lock, portMAX_DELAY);
   palette.set(l[0], l[1], l[2], true);
-  water.setLevel(l[3]);
   painter.set(s[0], s[1], s[2], true);
   figure.setThings(s[3]);
   strip.setSpeed(config.speed);
   labyrinth.setColor(m[0], m[1], m[2]);
   labyrinth.setLayout(m[3], m[4]);
+  parlour.set(r[0], r[1], r[2], r[3]);
   xSemaphoreGive(lock);
 }
 
 // Returns false if there is nothing to show there.
 static bool showScreen(Show screen) {
-  if (screen == Show::HOST || screen > Show::MAZE || (screen == Show::MARQUEE && !messageLen)) return false;
+  if (screen == Show::HOST || screen > Show::ROOM || (screen == Show::MARQUEE && !messageLen)) return false;
   config.show = (uint8_t)screen;
   show = screen;
   return true;
@@ -283,10 +306,11 @@ static bool showScreen(Show screen) {
 
 // by: 1 for the next screen, -1 for the one before.
 static void changeScreen(int by) {
-  static const Show ORDER[] = {Show::MARQUEE, Show::LIQUID, Show::STICKMAN, Show::MAZE};
+  static const Show ORDER[] = {Show::MARQUEE, Show::LIQUID, Show::STICKMAN, Show::MAZE, Show::ROOM};
+  constexpr int COUNT = sizeof ORDER / sizeof *ORDER;
   int at = 0;
   while (ORDER[at] != (Show)config.show) at++;
-  do at = (at + by + 4) % 4;
+  do at = (at + by + COUNT) % COUNT;
   while (!showScreen(ORDER[at]));
   savePending = millis() | 1;
 }
@@ -333,10 +357,11 @@ static void restore() {
   config.show = (uint8_t)Show::LIQUID;
   config.brightness = 200;
   const uint8_t liquid[] = {0x1e, 0x90, 0xff, 40}, stickman[] = {0xf4, 0xf1, 0xe8, 5},
-                maze[] = {0x3d, 0x8b, 0xff, 2, 4};
+                maze[] = {0x3d, 0x8b, 0xff, 2, 4}, room[] = {0x4f, 0x7f, 0x78, 0};
   memcpy(config.liquid, liquid, 4);
   memcpy(config.stickman, stickman, 4);
   memcpy(config.maze, maze, 5);
+  memcpy(config.room, room, 4);
   config.speed = 90;
   isStored = store::load(config);
   stored = config;
@@ -381,10 +406,21 @@ static void render(const Frame &f, int y0, int y1, int step, uint16_t *out) {
 static void sendSnapshot() {
   constexpr size_t bytes = (WIDTH / 2) * (HEIGHT / 2) * 2;
   static Frame copy;
-  xSemaphoreTake(lock, portMAX_DELAY);
-  copy = *front;
-  xSemaphoreGive(lock);
-  render(copy, 0, HEIGHT, 2, (uint16_t *)pixels);
+  copy.kind = Show::ROOM;
+  while (show != Show::ROOM && copy.kind == Show::ROOM) {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    copy = *front;
+    xSemaphoreGive(lock);
+    if (copy.kind != Show::ROOM) render(copy, 0, HEIGHT, 2, (uint16_t *)pixels);
+    else if (show == Show::HOST) break;  // the room is gone
+    else delay(2);                       // something else is about to take its place
+  }
+  if (show == Show::ROOM) {
+    roomWanted = true;
+    while (roomWanted) delay(1);
+  } else if (copy.kind == Show::ROOM) {
+    memset(pixels, 0, bytes);
+  }
   // Chromium's serial port on macOS loses bytes that are 0xFF. Make red or blue one step darker
   // where that avoids them.
   for (size_t i = 0; i < bytes; i += 2) {
@@ -402,31 +438,128 @@ static void sendSnapshot() {
 // the panel never shows parts of two frames.
 static constexpr int SAFE_LINE = 110, LINE_US = 49, LINES = 343;
 
-// Wait for the right moment in the first refresh that has not had a frame yet. Returns holding
-// the lock, which is free during the waits so that loop() gets its turn.
-static void lockForRefresh() {
+// One strip is drawn while the other is on its way to the display.
+static constexpr int ROWS = 64;
+DMA_ATTR static uint16_t strips[2][WIDTH * ROWS];
+
+// If this is the right moment, in the first refresh that has not had a frame yet, returns 0 and holds
+// the lock. Or else returns for how many microseconds to wait.
+static int tryRefresh() {
   static uint32_t lastRefresh;
-  for (;;) {
-    xSemaphoreTake(lock, portMAX_DELAY);
-    const int line = lcd.scanLine();
-    const uint32_t refresh = micros() - line * LINE_US;  // when this refresh began
-    const uint32_t gap = refresh - lastRefresh;  // wraps to a huge number if a hair below zero
-    const bool fresh = gap > 8000 && gap < UINT32_MAX - 8000;
-    if (fresh && line >= SAFE_LINE) {
-      frameUs = gap;  // one refresh normally, two if a frame came too late
-      lastRefresh = refresh;
-      return;
+  xSemaphoreTake(lock, portMAX_DELAY);
+  const int line = lcd.scanLine();
+  const uint32_t refresh = micros() - line * LINE_US;  // when this refresh began
+  const uint32_t gap = refresh - lastRefresh;  // wraps to a huge number if a hair below zero
+  const bool fresh = gap > 8000 && gap < UINT32_MAX - 8000;
+  if (fresh && line >= SAFE_LINE) {
+    frameUs = gap;  // one refresh normally, two if a frame came too late
+    lastRefresh = refresh;
+    return 0;
+  }
+  xSemaphoreGive(lock);
+  return ((fresh ? SAFE_LINE : SAFE_LINE + LINES) - line) * LINE_US + 10;
+}
+
+// Sleeps for a more exact time than vTaskDelay, which goes by the millisecond.
+static void pauseUntil(uint32_t time) {
+  static esp_timer_handle_t alarm;
+  if (!alarm) {
+    esp_timer_create_args_t args = {};
+    args.callback = [](void *task) { xTaskNotifyGive((TaskHandle_t)task); };
+    args.arg = xTaskGetCurrentTaskHandle();  // only drawTask gets here
+    ESP_ERROR_CHECK(esp_timer_create(&args, &alarm));
+  }
+  for (int left; (left = time - micros()) > 0;) {
+    if (left < 60) {
+      delayMicroseconds(left);
+    } else if (esp_timer_start_once(alarm, left - 20) == ESP_OK) {  // it takes a moment to wake up
+      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      esp_timer_stop(alarm);  // if something else woke it
     }
-    xSemaphoreGive(lock);
-    const int wait = ((fresh ? SAFE_LINE : SAFE_LINE + LINES) - line) * LINE_US;
-    if (wait > 2000) vTaskDelay(wait / 1000 - 1);
-    else delayMicroseconds(wait + 10);
   }
 }
 
+// Returns holding the lock, which is free during the waits so that loop() gets its turn.
+static void lockForRefresh() {
+  while (const int wait = tryRefresh()) pauseUntil(micros() + wait);
+}
+
+// The room takes both processors to paint, and there is no time to spare for keeping the pixels
+// somewhere. So they do it while the picture is already on its way to the display. Each takes the next
+// strip, as long as there are any left and there is a free buffer to paint it in. drawTask sends them.
+static constexpr int ROOM_BUFFERS = 8;
+static uint16_t *roomBuffers[ROOM_BUFFERS];
+static std::atomic<int> stripsTaken, stripsPainted, stripsSent;
+static std::atomic<bool> stripReady[ROOM_STRIPS];
+static SemaphoreHandle_t roomPainted;  // when all of them are
+static TaskHandle_t simulator, helper, drawer;
+
+static void beginRoom() {
+  stripsTaken = stripsPainted = stripsSent = 0;
+  for (auto &r : stripReady) r = false;
+  roomCopied = roomWanted.load();
+}
+
+static bool paintStrip(int painter) {
+  int strip = stripsTaken;
+  do
+    if (strip >= ROOM_STRIPS || strip - stripsSent >= ROOM_BUFFERS) return false;
+  while (!stripsTaken.compare_exchange_weak(strip, strip + 1));
+  uint16_t *const buffer = roomBuffers[strip % ROOM_BUFFERS];
+  parlour.paint(strip * ROOM_ROWS, buffer, painter);
+  if (roomCopied) copyRows(buffer, 0, ROOM_ROWS, 2, (uint16_t *)pixels + strip * (ROOM_ROWS / 2) * (WIDTH / 2));
+  stripReady[strip] = true;
+  xTaskNotifyGive(drawer);
+  if (stripsPainted.fetch_add(1) == ROOM_STRIPS - 1) {
+    if (roomCopied) roomCopied = roomWanted = false;
+    xSemaphoreGive(roomPainted);
+  }
+  return true;
+}
+
+static void paintRoom(int painter) {
+  while (stripsTaken < ROOM_STRIPS)
+    if (!paintStrip(painter)) ulTaskNotifyTake(pdTRUE, 1);
+}
+
+static void helpTask(void *) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    paintRoom(1);
+  }
+}
+
+static void drawRoom() {
+  constexpr int SEND_US = WIDTH * ROOM_ROWS * 16 / 80;  // at 80 MHz
+  const uint32_t start = micros();
+  uint32_t busyUntil = 0;
+  bool dropped = false;  // if the host has just taken over
+  for (int strip = 0; strip < ROOM_STRIPS; strip++) {
+    while (!stripReady[strip]) ulTaskNotifyTake(pdTRUE, 1);
+    if (!strip) {
+      lockForRefresh();
+      dropped = show == Show::HOST;
+      lcd.startWrite();
+    } else if (!dropped) {
+      pauseUntil(busyUntil);
+      while (lcd.dmaBusy()) {}
+    }
+    stripsSent = strip;  // so there is a free buffer
+    xTaskNotifyGive(simulator);
+    xTaskNotifyGive(helper);
+    if (dropped) continue;
+    lcd.pushImageDMA(0, strip * ROOM_ROWS, WIDTH, ROOM_ROWS, reinterpret_cast<const lgfx::swap565_t *>(roomBuffers[strip % ROOM_BUFFERS]));
+    busyUntil = micros() + SEND_US;
+  }
+  if (!dropped) pauseUntil(busyUntil);
+  while (lcd.dmaBusy()) {}
+  lcd.endWrite();
+  xSemaphoreGive(lock);
+  const uint32_t took = micros() - start;
+  if (took > drawUs) drawUs = took;
+}
+
 static void drawFrame() {
-  constexpr int ROWS = 64;  // one strip is drawn while the other is on its way to the display
-  DMA_ATTR static uint16_t strips[2][WIDTH * ROWS];
   uint32_t start = micros();
   render(*front, 0, ROWS, 1, strips[0]);
   const uint32_t first = micros() - start;
@@ -454,7 +587,8 @@ static void drawFrame() {
 static void drawTask(void *) {
   for (;;) {
     xSemaphoreTake(frameReady, portMAX_DELAY);
-    drawFrame();
+    if (front->kind == Show::ROOM) drawRoom();
+    else drawFrame();
     if (frameUs > slowestUs) slowestUs = frameUs;
     if (frameUs > 25000) lateFrames++;
     frames++;
@@ -464,6 +598,12 @@ static void drawTask(void *) {
 
 // Kept apart from each other: merged into one function, the compiler makes the liquid 10% slower.
 static __attribute__((noinline)) void stepLiquid(float dt, float gx, float gy) {
+  liquid::Simulation &water = shared.water;
+  if (roomHasIt) {
+    new (&water) liquid::Simulation();
+    roomHasIt = false;
+  }
+  water.setLevel(config.liquid[3]);
   water.step(dt, gx, gy);
   water.draw(back->field);
 }
@@ -490,6 +630,17 @@ static __attribute__((noinline)) void stepMarquee(float dt) {
 static __attribute__((noinline)) void stepMaze(float dt, float gx, float gy, bool entering) {
   if (entering) labyrinth.enter();
   labyrinth.step(dt, gx, gy, back->game);
+}
+
+static __attribute__((noinline)) void stepRoom(float dt, bool entering) {
+  if (!roomHasIt) {
+    roomHasIt = true;
+    parlour.begin(roomBaked, ROOM_END - ROOM_START, &shared.room.fast, roomLists, roomSlow, esp_random());
+  }
+  if (entering) parlour.enter();
+  // From the sensor's directions to the room's: x right, y down, z away from the viewer.
+  constexpr float RADIANS = 0.0174533f;
+  parlour.step(dt, {{imu.x, -imu.y, imu.z}, {-imu.turnX * RADIANS, imu.turnY * RADIANS, -imu.turnZ * RADIANS}});
 }
 
 // Called for every frame, which is often enough to notice a quick tap.
@@ -532,6 +683,7 @@ static void simulateTask(void *) {
     if (now == Show::MARQUEE) stepMarquee(dt);
     else if (now == Show::STICKMAN) stepStickman(dt, gx, gy);
     else if (now == Show::MAZE) stepMaze(dt, gx, gy, entering);
+    else if (now == Show::ROOM) stepRoom(dt, entering);
     else stepLiquid(dt, gx, gy);
     const uint32_t took = micros() - start;
     if (took > workUs) workUs = took;
@@ -540,7 +692,13 @@ static void simulateTask(void *) {
     xSemaphoreTake(lock, portMAX_DELAY);
     std::swap(front, back);
     xSemaphoreGive(lock);
+    if (now == Show::ROOM) beginRoom();
     xSemaphoreGive(frameReady);
+    if (now == Show::ROOM) {
+      xTaskNotifyGive(helper);
+      paintRoom(0);
+      xSemaphoreTake(roomPainted, portMAX_DELAY);  // what is in the room can move again
+    }
   }
 }
 
@@ -550,17 +708,22 @@ void setup() {
   for (uint8_t *&m : messages) m = (uint8_t *)ps_malloc(marquee::MAX_BYTES);
   for (uint16_t *&p : paintings) p = (uint16_t *)ps_malloc(FRAME_BYTES);
   auto *board = (uint16_t *)ps_malloc(FRAME_BYTES);
+  roomBaked = (uint8_t *)ps_malloc(ROOM_END - ROOM_START);  // twice as fast there as in flash
+  roomLists = (room::Canvas::Lists *)heap_caps_malloc(sizeof(room::Canvas::Lists), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  roomSlow = (room::Canvas::Slow *)ps_malloc(sizeof(room::Canvas::Slow));
   auto *slots = (uint8_t *)ps_malloc(marquee::Strip::SLOTS * marquee::Strip::SLOT_BYTES);
   usb_serial_jtag_ll_disable_intr_mask(USB_SERIAL_JTAG_LL_INTR_MASK);
 
   lcd.init();
   lcd.fillScreen(TFT_BLACK);
-  if (!rx || !pixels || !messages[0] || !messages[1] || !paintings[0] || !paintings[1] || !board || !slots) {
+  if (!rx || !pixels || !messages[0] || !messages[1] || !paintings[0] || !paintings[1] || !board || !slots ||
+      !roomBaked || !roomLists || !roomSlow) {
     lcd.setBrightness(200);
     lcd.drawString("no PSRAM", 10, 10);
     for (;;) delay(1000);
   }
 
+  memcpy(roomBaked, ROOM_START, ROOM_END - ROOM_START);
   pinMode(BOOT_BUTTON, INPUT_PULLUP);
   imu.begin();
   lock = xSemaphoreCreateMutex();
@@ -570,11 +733,14 @@ void setup() {
   lcd.setBrightness(config.brightness);
   frameReady = xSemaphoreCreateBinary();
   frameDrawn = xSemaphoreCreateBinary();
+  roomPainted = xSemaphoreCreateBinary();
+  for (int i = 0; i < ROOM_BUFFERS; i++) roomBuffers[i] = i < 4 ? strips[i / 2] + i % 2 * WIDTH * ROOM_ROWS : shared.room.strips[i - 4];
   xSemaphoreGive(frameDrawn);
-  xTaskCreatePinnedToCore(simulateTask, "simulate", 8192, nullptr, 1, nullptr, 0);
-  // Shares core 1 with loop() and goes first, as a late strip would tear. It leaves loop()
-  // the time it spends waiting for the refresh.
-  xTaskCreatePinnedToCore(drawTask, "draw", 4096, nullptr, 2, nullptr, 1);
+  xTaskCreatePinnedToCore(helpTask, "help", 4096, nullptr, 2, &helper, 1);
+  xTaskCreatePinnedToCore(simulateTask, "simulate", 8192, nullptr, 1, &simulator, 0);
+  // Shares core 1 with helpTask and loop() and goes first, as a late strip would tear. It leaves
+  // them the time it spends waiting for the refresh, of which loop() gets what helpTask does not need.
+  xTaskCreatePinnedToCore(drawTask, "draw", 4096, nullptr, 3, &drawer, 1);
 }
 
 void loop() {
@@ -617,13 +783,13 @@ void loop() {
         float gx, gy;
         imu.pull(gx, gy);
       }
-      static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee", "maze"};
+      static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee", "maze", "room"};
       reply("TDSP OK %d %d uptime_ms=%lu showing=%s fps=%.1f late=%u slowest_ms=%.1f work_ms=%.1f draw_ms=%.1f "
-            "imu=%.2f,%.2f,%.2f turn=%.0f,%.0f,%.0f twists=%u presses=%u reset=%d saved=%d\n",
+            "imu=%.2f,%.2f,%.2f turn=%.0f,%.0f,%.0f twists=%u presses=%u knocks=%u reset=%d saved=%d\n",
             WIDTH, HEIGHT, (unsigned long)millis(), NAMES[(int)show],
             frames * 1e6f / (micros() - countedFrom), (unsigned)lateFrames, slowestUs / 1000.0f, workUs / 1000.0f,
             drawUs / 1000.0f, imu.x, imu.y, imu.z, imu.turnX, imu.turnY, imu.turnZ,
-            (unsigned)twists, (unsigned)presses, wasReset, isSaved());
+            (unsigned)twists, (unsigned)presses, (unsigned)parlour.knocks(), wasReset, isSaved());
       frames = lateFrames = slowestUs = workUs = drawUs = 0;
       countedFrom = micros();
       break;
@@ -656,6 +822,16 @@ void loop() {
       memcpy(config.maze, rx, 5);
       applyConfig();
       if (h.arg != 1) showScreen(Show::MAZE);
+      reply("TDSP OK\n");
+      break;
+    case ROOM:
+      if (h.len != 4) {
+        reply("TDSP ERR size\n");
+        break;
+      }
+      memcpy(config.room, rx, 4);
+      applyConfig();
+      if (h.arg != 1) showScreen(Show::ROOM);
       reply("TDSP OK\n");
       break;
     case MARQUEE:

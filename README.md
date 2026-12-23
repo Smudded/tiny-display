@@ -6,11 +6,11 @@ Uses a Waveshare ESP32-S3-LCD-1.47B (172x320, ST7789) as a small USB display.
 ## App
 
 A Mac app for editing what the display shows: a scrolling marquee, a liquid, a stick figure trying to stand up
-straight, or a marble maze. Plug the display in and change things; the app says when they are saved and it is safe to unplug.
+straight, a marble maze, or a room behind the glass. Plug the display in and change things; the app says when they are saved and it is safe to unplug.
 The display runs all of this by itself, and comes back with it whenever it gets power, from a computer or a charger.
 
 To change what it shows without a computer, press its BOOT button for the next screen or RESET for the one before. The
-order is marquee, liquid, stick figure, maze. Twisting the display over and back twice, quickly, as if turning a key, also
+order is marquee, liquid, stick figure, maze, room. Twisting the display over and back twice, quickly, as if turning a key, also
 moves on to the next. The display remembers the choice, and the app follows it.
 
 RESET restarts the display, so it takes a moment. Do not hold BOOT while pressing RESET or plugging in: the display then
@@ -18,6 +18,16 @@ stays dark, waiting for new firmware, until you press RESET again.
 
 In the maze, hold the display flat, like a tray, and tilt it to roll the marble to the green target. Holes send it back to
 the start, and are only ever in dead ends. Every maze is new.
+
+The room is seen from wherever you are: tilt the display to look around in it, and knock on it to switch the lamp. Left
+alone, the view wanders, and the lamp goes out and on again by itself. There are things to find; `firmware/src/room.h`
+begins with a list of them, if you would rather know. Its light is worked out beforehand. After changing
+`firmware/src/room_scene.h` or `firmware/tools/bake_room.cpp`, do that again:
+
+```sh
+cd firmware
+c++ -std=c++17 -O3 tools/bake_room.cpp -o /tmp/bake_room -lpthread && /tmp/bake_room src/room.bin
+```
 
 ```sh
 cd app
@@ -41,10 +51,11 @@ connects. While its window is open it holds the display, so close it before usin
 .venv/bin/python tinydisplay.py liquid --color "#ff5a1f" --level 50
 .venv/bin/python tinydisplay.py stickman --objects 8
 .venv/bin/python tinydisplay.py maze --size 3 --holes 6
+.venv/bin/python tinydisplay.py room --color "#7a4b5a" --tree
 .venv/bin/python tinydisplay.py brightness 50
 ```
 
-The last five are saved on the display. The others need the computer, and are gone when the power is.
+The last six are saved on the display. The others need the computer, and are gone when the power is.
 
 From Python:
 
