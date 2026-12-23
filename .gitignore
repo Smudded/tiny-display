@@ -6,3 +6,7 @@ settings.json
 .DS_Store
 app/node_modules/
 app/dist/
+android/.gradle/
+android/.idea/
+android/build/
+android/local.properties

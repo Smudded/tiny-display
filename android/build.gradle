@@ -1,0 +1,40 @@
+plugins {
+  id "com.android.application" version "8.3.2" // the newest that Android Studio 2023.3 opens
+}
+
+def app = new groovy.json.JsonSlurper().parse(file("../app/package.json"))
+
+android {
+  namespace "local.tinydisplay"
+  compileSdk 34
+  defaultConfig {
+    applicationId "local.tinydisplay"
+    minSdk 28
+    targetSdk 34
+    versionName app.version
+    versionCode app.version.tokenize(".").inject(0) { code, part -> code * 100 + part.toInteger() }
+  }
+  buildTypes {
+    release {
+      signingConfig signingConfigs.debug // this computer's own key, which is enough to install it by hand
+    }
+  }
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+  sourceSets.main.assets.srcDir "build/page"
+}
+
+// The page is the Mac app's own. What it needs from Android is in src/main/assets/preload.js.
+def page = tasks.register("page", Sync) {
+  from "../app"
+  include "*.html", "*.js"
+  exclude "main.js", "preload.js"
+  into "build/page"
+}
+tasks.named("preBuild") { dependsOn page }
+
+dependencies {
+  implementation "androidx.webkit:webkit:1.11.0"
+}

@@ -40,6 +40,27 @@ With "Open this window when the display is plugged in" switched on, the app star
 It keeps its settings in `~/Library/Application Support/Tiny Display`, and passes them on to the display whenever it
 connects. While its window is open it holds the display, so close it before using the commands below or flashing.
 
+## Android app
+
+The same app for a phone or tablet with Android 9 or later that can power USB devices, as most with USB-C can. `android/`
+wraps the page from `app/`, so a change to the page goes into both apps; the USB port is in `SerialPort.java`.
+
+It takes Android Studio, or a JDK 17 in `JAVA_HOME`, and the Android SDK with platform 34, in `~/Library/Android/sdk` or `ANDROID_HOME`:
+
+```sh
+cd app
+npm run package:android   # makes "app/dist/Tiny Display.apk"
+~/Library/Android/sdk/platform-tools/adb install -r "dist/Tiny Display.apk"
+```
+
+Or copy the file to the phone and open it there. It is signed with the key in `~/.android/debug.keystore`. Android only
+updates an app that was signed with the same key, so on another computer, uninstall the old one first.
+
+Android asks before the app may use the display, each time it is plugged in or RESET is pressed. To be asked only once, switch
+on "Open this app when the display is plugged in", plug the display in again, and tick "Always open". The app lets go of the
+display when you leave it, after saving the last changes. It has its own settings, so whichever app connects last decides
+what the display shows, except for which screen, which both take from the display.
+
 ## Command line
 
 ```sh

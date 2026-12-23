@@ -166,6 +166,7 @@ async function run() {
   }
   if (!fileSaved) await saveFile();
   await display?.close();
+  display = null;
 }
 
 async function saveFile() {
@@ -194,10 +195,21 @@ watching.addEventListener("change", async () => {
   watching.checked = await window.app.watching(watching.checked);
 });
 
-const running = run();
+let running = null;
 
-// The app calls this before it closes the window.
+// The Android app calls this when it is back in sight.
+window.resume = () => {
+  finishing = false;
+  running ??= run().then(() => {
+    running = null;
+    if (!finishing) window.resume(); // it came back while the last run was ending
+  });
+};
+
+// The app calls this before it closes the window, and the Android app when it goes out of sight.
 window.finish = () => {
   finishing = true;
   return running;
 };
+
+window.resume();

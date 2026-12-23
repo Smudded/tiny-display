@@ -7,7 +7,8 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "package": "electron-packager . --out=dist --overwrite --icon=icon.icns --app-bundle-id=local.tiny-display --ignore='^/dist' && codesign --force --deep --sign - 'dist/Tiny Display-darwin-arm64/Tiny Display.app'"
+    "package": "electron-packager . --out=dist --overwrite --icon=icon.icns --app-bundle-id=local.tiny-display --ignore='^/dist' && codesign --force --deep --sign - 'dist/Tiny Display-darwin-arm64/Tiny Display.app'",
+    "package:android": "export JAVA_HOME=\"${JAVA_HOME:-/Applications/Android Studio.app/Contents/jbr/Contents/Home}\" ANDROID_HOME=\"${ANDROID_HOME:-$HOME/Library/Android/sdk}\" && ../android/gradlew -p ../android assembleRelease && mkdir -p dist && cp ../android/build/outputs/apk/release/tiny-display-release.apk 'dist/Tiny Display.apk'"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.1",

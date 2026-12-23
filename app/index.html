@@ -8,13 +8,10 @@
 <style>
   :root {
     color-scheme: light dark;
-    --page: light-dark(#e9ecea, #161918);
-    --panel: light-dark(#f8faf9, #202423);
-    --ink: light-dark(#18201d, #e6ebe8);
-    --quiet: light-dark(#5b6762, #97a39d);
-    --line: light-dark(#cdd4d0, #37403c);
-    --accent: light-dark(#0b6e4f, #56c596);
-    --bad: light-dark(#a8321f, #ff8d78);
+    --page: #e9ecea; --panel: #f8faf9; --ink: #18201d; --quiet: #5b6762; --line: #cdd4d0; --accent: #0b6e4f; --bad: #a8321f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --page: #161918; --panel: #202423; --ink: #e6ebe8; --quiet: #97a39d; --line: #37403c; --accent: #56c596; --bad: #ff8d78; }
   }
   * { box-sizing: border-box; }
   body {
@@ -64,7 +61,13 @@
   input[type=color] { width: 64px; height: 36px; padding: 3px; background: var(--page); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
   .watching { display: flex; align-items: center; gap: 8px; margin: 16px 4px 0; font-weight: 400; color: var(--quiet); }
   .watching input { accent-color: var(--accent); margin: 0; }
-  @media (max-width: 480px) { .grid { grid-template-columns: 1fr; } .stage { height: auto; min-height: 220px; } }
+  @media (max-width: 480px) {
+    .grid { grid-template-columns: 1fr; }
+    .stage { height: auto; min-height: 220px; }
+    .picker { grid-template-columns: repeat(3, 1fr); }
+  }
+  .android body { padding: 20px 16px 24px; }
+  .android .titlebar { display: none; } /* it has its own bar above the page */
 </style>
 </head>
 <body>
@@ -138,7 +141,7 @@
     <label class="range shared"><span>Brightness <output></output></span><input type="range" name="brightness" min="5" max="100" step="5" value="80" data-unit="%"></label>
   </form>
 
-  <label class="watching"><input type="checkbox" id="watching"> Open this window when the display is plugged in</label>
+  <label class="watching"><input type="checkbox" id="watching"> Open this app when the display is plugged in</label>
 </main>
 
 <script type="module" src="page.js"></script>
