@@ -29,6 +29,13 @@ cd firmware
 c++ -std=c++17 -O3 tools/bake_room.cpp -o /tmp/bake_room -lpthread && /tmp/bake_room src/room.bin
 ```
 
+A pet called Blot is on the way, but not on the display yet: `firmware/src/pet.h`. To try him in a browser, make a page
+of him, which needs clang and lld:
+
+```sh
+firmware/tools/preview_pet.sh /tmp/pet.html
+```
+
 ```sh
 cd app
 npm install && npx install-electron
