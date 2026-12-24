@@ -65,6 +65,13 @@ c++ -std=c++17 -O3 tools/world_lab.cpp -o /tmp/world_lab -lpthread -lz
 The iridescent film changes colour with the angle you hold it at, and swirls when you shake it. Flip through its palettes in
 the app. They are in `app/palettes.js`, six colours each; to add one, only the app has to be packaged again.
 
+A pet called Blot is on the way, but not on the display yet: `firmware/src/pet.h`. To try him in a browser, make a page
+of him, which needs clang and lld:
+
+```sh
+firmware/tools/preview_pet.sh /tmp/pet.html
+```
+
 ```sh
 cd app
 npm install && npx install-electron
