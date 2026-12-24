@@ -13,6 +13,10 @@ extern "C" void *memset(void *to, int value, __SIZE_TYPE__ n) {
   for (__SIZE_TYPE__ i = 0; i < n; i++) ((volatile uint8_t *)to)[i] = value;
   return to;
 }
+extern "C" void *memcpy(void *to, const void *from, __SIZE_TYPE__ n) {
+  for (__SIZE_TYPE__ i = 0; i < n; i++) ((volatile uint8_t *)to)[i] = ((const uint8_t *)from)[i];
+  return to;
+}
 
 extern "C" {
 __attribute__((export_name("begin"))) void begin(uint32_t seed) {

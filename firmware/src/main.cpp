@@ -2,11 +2,11 @@
 //
 // Shows either pixels sent by the host over USB serial (see tinydisplay.py) or something of its
 // own: a scrolling message, or something that follows the motion sensor, which is a liquid, a stick
-// figure trying to stand up straight, a marble maze, a room behind the glass, an iridescent film or a
-// small world that makes its own history. The host can have this setup saved in flash, and the
+// figure trying to stand up straight, a marble maze, a room behind the glass, an iridescent film, a
+// small world that makes its own history or a pet made of jelly. The host can have this setup saved in flash, and the
 // display then comes back with it whenever it gets power, with or without a host. The BOOT button or
 // a quick double twist of the wrist moves on to the next of these screens, and the RESET button to
-// the one before.
+// the one before. Only the pet has the BOOT button to himself: there it is a hand that strokes him.
 //
 // The host can also use Bluetooth, see ble.h. The packets are the same.
 //
@@ -31,6 +31,7 @@
 #include "liquid.h"
 #include "marquee.h"
 #include "maze.h"
+#include "pet.h"
 #include "room.h"
 #include "stickman.h"
 #include "store.h"
@@ -128,6 +129,7 @@ enum Cmd : uint8_t {
   WORLD = 14,       // payload: pace 0 to 3, see PACES; 1 to begin a new world or 0 (*)
   CHRONICLE = 15,   // reply line is followed by text, see sendChronicle(); arg: 1 for smaller events too
   TRICK = 16,       // arg: what the stick figure should do now, see stickman::Trick
+  PET = 17,         // payload: red, green, blue of the pet (*)
 };
 // (*) also shows that screen, unless arg is 1
 
@@ -141,10 +143,10 @@ static size_t messageLen = 0;
 static uint32_t messageCrc = 0;
 static bool messageStored = false;  // whether flash holds the same one
 
-enum class Show : uint8_t { HOST, LIQUID, STICKMAN, MARQUEE, MAZE, ROOM, IRIDESCENT, WORLD };  // stored in flash
+enum class Show : uint8_t { HOST, LIQUID, STICKMAN, MARQUEE, MAZE, ROOM, IRIDESCENT, WORLD, PET };  // stored in flash
 
 // What simulateTask hands over to be drawn. The pixels are made on the way to the display, except
-// those of the stick figure and the world: that takes too long. Of the room there is only one, see
+// those of the stick figure, the pet and the world: that takes too long. Of the room there is only one, see
 // drawRoom().
 struct Frame {
   Show kind;
@@ -184,11 +186,17 @@ struct RoomMemory {
   alignas(4) uint16_t strips[ROOM_BUFFERS - 4][WIDTH * ROOM_ROWS];  // it uses those of the other screens too
 };
 static constexpr int WORK_ROWS = 32;
+struct PetMemory {
+  alignas(4) uint16_t strips[2][WIDTH * WORK_ROWS];  // one for each processor
+  pet::Painter painter;
+  pet::Scene scene;
+};
 static union Shared {
   liquid::Simulation water;
   RoomMemory room;
   alignas(4) uint16_t strip[WIDTH * WORK_ROWS];  // for the world
   alignas(4) uint16_t figure[2][WIDTH * WORK_ROWS];  // for the stick figure, one for each processor
+  PetMemory pet;
   tinfl_decompressor unpacker;                   // for the marquee
   Shared() : water() {}
 } shared;
@@ -198,7 +206,8 @@ static std::atomic<bool> roomWanted, roomCopied;  // ask for a copy of the room 
 static liquid::Palette palette;
 static stickman::Simulation figure;
 static stickman::Painter painter;
-static uint16_t *paintings[2];  // for the stick figure and the world; the iridescent film keeps its views there too
+static pet::Simulation *blot;
+static uint16_t *paintings[2];  // for the stick figure, the pet and the world; the iridescent film keeps its views there too
 static_assert(sizeof(iridescent::View) <= FRAME_BYTES, "paintings");
 static iridescent::Film film;
 static marquee::Strip strip;
@@ -279,7 +288,7 @@ static void send(const void *data, size_t len) {
 }
 
 static void reply(const char *fmt, ...) {
-  char buf[520];
+  char buf[640];
   va_list ap;
   va_start(ap, fmt);
   int len = vsnprintf(buf, sizeof buf, fmt, ap);
@@ -370,7 +379,7 @@ static void applyConfig() {
 
 // Returns false if there is nothing to show there.
 static bool showScreen(Show screen) {
-  if (screen == Show::HOST || screen > Show::WORLD || (screen == Show::MARQUEE && !messageLen)) return false;
+  if (screen == Show::HOST || screen > Show::PET || (screen == Show::MARQUEE && !messageLen)) return false;
   config.show = (uint8_t)screen;
   show = screen;
   return true;
@@ -378,7 +387,7 @@ static bool showScreen(Show screen) {
 
 // by: 1 for the next screen, -1 for the one before.
 static void changeScreen(int by) {
-  static const Show ORDER[] = {Show::MARQUEE, Show::LIQUID, Show::STICKMAN, Show::MAZE, Show::ROOM, Show::IRIDESCENT, Show::WORLD};
+  static const Show ORDER[] = {Show::MARQUEE, Show::LIQUID, Show::STICKMAN, Show::MAZE, Show::ROOM, Show::IRIDESCENT, Show::WORLD, Show::PET};
   constexpr int COUNT = sizeof ORDER / sizeof *ORDER;
   int at = 0;
   while (ORDER[at] != (Show)config.show) at++;
@@ -431,7 +440,8 @@ static void restore() {
   const uint8_t liquid[] = {0x1e, 0x90, 0xff, 40}, stickman[] = {0xf4, 0xf1, 0xe8, 5},
                 maze[] = {0x3d, 0x8b, 0xff, 2, 4}, room[] = {0x4f, 0x7f, 0x78, 0},
                 iridescent[] = {0xff, 0x5f, 0xa2, 0xff, 0xd3, 0x6e, 0x6e, 0xf3, 0xc5, 0x3f,
-                                0xa9, 0xff, 0x8a, 0x5c, 0xff, 0xff, 0x8b, 0xe0, 3,    4};
+                                0xa9, 0xff, 0x8a, 0x5c, 0xff, 0xff, 0x8b, 0xe0, 3,    4},
+                pet[] = {0x5a, 0xdc, 0xbe};
   memcpy(config.liquid, liquid, 4);
   memcpy(config.stickman, stickman, 4);
   memcpy(config.maze, maze, 5);
@@ -439,6 +449,7 @@ static void restore() {
   memcpy(config.iridescent, iridescent, 20);
   config.speed = 90;
   config.world[0] = 1, config.world[1] = 0;
+  memcpy(config.pet, pet, 3);
   isStored = store::load(config);
   stored = config;
   messageLen = store::loadMessage(messages[message], marquee::MAX_BYTES);
@@ -474,7 +485,7 @@ static void copyRows(const uint16_t *from, int y0, int y1, int step, uint16_t *o
 
 static void render(const Frame &f, int y0, int y1, int step, uint16_t *out) {
   if (f.kind == Show::MARQUEE) strip.render(f.view, y0, y1, step, out);
-  else if (f.kind == Show::STICKMAN || f.kind == Show::WORLD) copyRows(f.painted, y0, y1, step, out);
+  else if (f.kind == Show::STICKMAN || f.kind == Show::WORLD || f.kind == Show::PET) copyRows(f.painted, y0, y1, step, out);
   else if (f.kind == Show::MAZE) labyrinth.render(f.game, y0, y1, step, out);
   else if (f.kind == Show::IRIDESCENT) film.render(*f.film, y0, y1, step, out);
   else palette.render(f.field, y0, y1, step, out);
@@ -598,10 +609,11 @@ static void paintRoom(int painter) {
     if (!paintStrip(painter)) ulTaskNotifyTake(pdTRUE, 1);
 }
 
-// The stick figure takes both processors too, when he is casting spells. Painting goes back and forth
+// The stick figure takes both processors too, when he is casting spells, and so does the pet. Painting goes back and forth
 // over the pixels, so it is done in fast memory, a strip at a time.
 static stickman::Scene *figureScene;
 static uint16_t *figurePixels;
+static bool figureIsPet;  // which of them it is; only changes while nothing is being painted
 static std::atomic<int> figureTaken{HEIGHT}, figureLeft;  // the next row to paint, and strips that are not finished
 static SemaphoreHandle_t figurePainted;                   // when they all are
 
@@ -609,7 +621,8 @@ static void paintFigure(uint16_t *strip) {
   while (figureTaken < HEIGHT) {
     const int y = figureTaken.fetch_add(WORK_ROWS);
     if (y >= HEIGHT) return;
-    painter.render(*figureScene, y, y + WORK_ROWS, 1, strip);
+    if (figureIsPet) shared.pet.painter.render(shared.pet.scene, y, y + WORK_ROWS, 1, strip);
+    else painter.render(*figureScene, y, y + WORK_ROWS, 1, strip);
     memcpy(figurePixels + y * WIDTH, strip, WIDTH * WORK_ROWS * 2);
     if (figureLeft.fetch_sub(1) == 1) xSemaphoreGive(figurePainted);
   }
@@ -664,7 +677,7 @@ static void drawFrame() {
     return;
   }
   constexpr int SEND_US = WIDTH * ROWS * 16 / 80;  // at 80 MHz
-  const bool share = front->kind == Show::STICKMAN;  // helpTask has work to do
+  const bool share = front->kind == Show::STICKMAN || front->kind == Show::PET;  // helpTask has work to do
   uint32_t busyUntil = 0;
   int which = 0;
   lcd.startWrite();
@@ -717,16 +730,49 @@ static __attribute__((noinline)) void stepLiquid(float dt, float gx, float gy) {
 
 static_assert(WORK_ROWS == world::Scene::STRIP, "they share it");
 
-static __attribute__((noinline)) void stepStickman(float dt, float gx, float gy) {
-  claim(Owner::OTHER);
-  figure.step(dt, gx, gy);
-  figure.draw(*figureScene);
+static_assert(offsetof(PetMemory, strips) == 0, "the same strips as the stick figure's");
+
+// Have both processors paint what paintFigure() is set up for.
+static void paintTogether() {
   back->painted = figurePixels = paintings[back - buffers];
   figureLeft = HEIGHT / WORK_ROWS;
   figureTaken = 0;
   xTaskNotifyGive(helper);
   paintFigure(shared.figure[0]);
   xSemaphoreTake(figurePainted, portMAX_DELAY);
+}
+
+static __attribute__((noinline)) void stepStickman(float dt, float gx, float gy) {
+  claim(Owner::OTHER);
+  figure.step(dt, gx, gy);
+  figure.draw(*figureScene);
+  figureIsPet = false;
+  paintTogether();
+}
+
+// down: whether the BOOT button is.
+static __attribute__((noinline)) void stepPet(float dt, float gx, float gy, bool entering, bool down) {
+  static bool stillDown;  // since before he was showing, so that is not meant for him
+  static uint8_t color[3];
+  claim(Owner::OTHER);
+  PetMemory &m = shared.pet;
+  if (entering) {
+    new (&m.painter) pet::Painter;
+    new (&m.scene) pet::Scene;
+    blot->enter();
+    stillDown = true;
+  }
+  if (entering || memcmp(color, config.pet, 3)) {
+    memcpy(color, config.pet, 3);
+    m.painter.set(color[0], color[1], color[2], true);
+  }
+  stillDown &= down;
+  const float turning = sqrtf(imu.turnX * imu.turnX + imu.turnY * imu.turnY + imu.turnZ * imu.turnZ) * 0.0174533f;
+  blot->step(dt, gx, gy, imu.ok() ? imu.z : 0, turning, down && !stillDown);
+  blot->draw(m.scene);
+  m.painter.prepare(m.scene);
+  figureIsPet = true;
+  paintTogether();
 }
 
 static __attribute__((noinline)) void stepMarquee(float dt) {
@@ -977,21 +1023,21 @@ static void sendChronicle(bool all) {
   send(out, at);
 }
 
-// Called for every frame, which is often enough to notice a quick tap.
-static void watchButton() {
+// Called for every frame, which is often enough to notice a quick tap. Returns whether it is down.
+static bool watchButton(Show now) {
   static int released = 0;  // for how long; when let go, the contacts can bounce
   if (digitalRead(BOOT_BUTTON)) {
     released++;
   } else {
-    if (released >= 3) pressed = true;
+    if (released >= 3 && now != Show::PET) pressed = true;
     released = 0;
   }
+  return released < 3;
 }
 
 static void simulateTask(void *) {
   Show before = Show::HOST;
   for (;;) {
-    watchButton();
     if (newMessage) {
       xSemaphoreTake(frameDrawn, portMAX_DELAY);  // the old message may still be being drawn
       strip.open(messages[message]);
@@ -1001,6 +1047,7 @@ static void simulateTask(void *) {
     const Show now = show;
     const bool entering = now != before;
     before = now;
+    const bool down = watchButton(now);
     if (now == Show::HOST) {
       vTaskDelay(20);
       continue;
@@ -1020,6 +1067,7 @@ static void simulateTask(void *) {
     else if (now == Show::ROOM) stepRoom(dt, entering);
     else if (now == Show::IRIDESCENT) stepIridescent(dt, gx, gy);
     else if (now == Show::WORLD) stepWorld(dt, gx, gy);
+    else if (now == Show::PET) stepPet(dt, gx, gy, entering, down);
     else stepLiquid(dt, gx, gy);
     const uint32_t took = micros() - start;
     if (took > workUs) workUs = took;
@@ -1050,13 +1098,14 @@ void setup() {
   roomBaked = (uint8_t *)ps_malloc(ROOM_END - ROOM_START);  // twice as fast there as in flash
   roomSlow = (room::Canvas::Slow *)ps_malloc(sizeof(room::Canvas::Slow));
   globe = (WorldMemory *)ps_calloc(1, sizeof(WorldMemory));
+  if (void *const p = ps_malloc(sizeof(pet::Simulation))) blot = new (p) pet::Simulation(esp_random());
   auto *slots = (uint8_t *)ps_malloc(marquee::Strip::SLOTS * marquee::Strip::SLOT_BYTES);
   usb_serial_jtag_ll_disable_intr_mask(USB_SERIAL_JTAG_LL_INTR_MASK);
 
   lcd.init();
   lcd.fillScreen(TFT_BLACK);
   if (!rx || !pixels || !unpacker || !spareUnpacker || !snapshot || !messages[0] || !messages[1] || !paintings[0] || !paintings[1] || !board || !slots ||
-      !roomBaked || !roomSlow || !globe) {
+      !roomBaked || !roomSlow || !globe || !blot) {
     lcd.setBrightness(200);
     lcd.drawString("no PSRAM", 10, 10);
     for (;;) delay(1000);
@@ -1158,10 +1207,10 @@ void loop() {
         float gx, gy;
         imu.pull(gx, gy);
       }
-      static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee", "maze", "room", "iridescent", "world"};
+      static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee", "maze", "room", "iridescent", "world", "pet"};
       reply("TDSP OK %d %d uptime_ms=%lu showing=%s fps=%.1f late=%u slowest_ms=%.1f work_ms=%.1f draw_ms=%.1f "
             "imu=%.2f,%.2f,%.2f turn=%.0f,%.0f,%.0f twists=%u presses=%u knocks=%u reset=%d reason=%d saved=%d year=%u year_ms=%.0f map_ms=%.0f erase_ms=%.0f world_saves=%u "
-            "heap=%u largest=%u lowest=%u psram=%u stack=%u bluetooth=%s all_frames=%u all_late=%u\n",
+            "heap=%u largest=%u lowest=%u psram=%u stack=%u bluetooth=%s all_frames=%u all_late=%u pet=%s pet_knocks=%u pet_answers=%u\n",
             WIDTH, HEIGHT, (unsigned long)millis(), NAMES[(int)show],
             frames * 1e6f / (micros() - countedFrom), (unsigned)lateFrames, slowestUs / 1000.0f, workUs / 1000.0f,
             drawUs / 1000.0f, imu.x, imu.y, imu.z, imu.turnX, imu.turnY, imu.turnZ,
@@ -1170,7 +1219,7 @@ void loop() {
             (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap(), (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getFreePsram(),
             (unsigned)uxTaskGetStackHighWaterMark(historian),
             ble::failure ? ble::failure : ble::connected ? ble::trusted ? "paired" : "connected" : "waiting",
-            (unsigned)allFrames, (unsigned)allLate);
+            (unsigned)allFrames, (unsigned)allLate, blot->mood(), (unsigned)blot->knocks(), (unsigned)blot->answers());
       frames = lateFrames = slowestUs = workUs = drawUs = yearUs = mapUs = eraseUs = 0;
       countedFrom = micros();
       break;
@@ -1233,6 +1282,15 @@ void loop() {
       config.world[0] = rx[0];
       if (rx[1]) newWorld = true;
       if (h.arg != 1) showScreen(Show::WORLD);
+      reply("TDSP OK\n");
+      break;
+    case PET:
+      if (h.len != 3) {
+        reply("TDSP ERR size\n");
+        break;
+      }
+      memcpy(config.pet, rx, 3);  // stepPet() takes it from there
+      if (h.arg != 1) showScreen(Show::PET);
       reply("TDSP OK\n");
       break;
     case TRICK:

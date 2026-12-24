@@ -117,6 +117,7 @@
       <label><input type="radio" name="screen" value="room"><span>Room</span></label>
       <label><input type="radio" name="screen" value="iridescent"><span>Iridescent</span></label>
       <label><input type="radio" name="screen" value="world"><span>World</span></label>
+      <label><input type="radio" name="screen" value="pet"><span>Pet</span></label>
     </fieldset>
 
     <div class="grid" data-screen="marquee" hidden>
@@ -220,6 +221,11 @@
         <ul id="chronicle" tabindex="0" aria-label="Chronicle, newest first"></ul>
       </div>
       <button type="button" class="full plain" id="renew">Begin a new world</button>
+    </div>
+
+    <div class="grid" data-screen="pet" hidden>
+      <p class="full note">Blot is made of jelly. Press the display's BOOT button to stroke him, or hold it to squeeze him. Knock on the display and he comes to the glass; knock a rhythm and he knocks it back. Shaking makes him dizzy. Twist the display over and back twice for the next screen, as BOOT is his here.</p>
+      <label class="color">Colour <input type="color" name="pet_color" value="#5adcbe"></label>
     </div>
 
     <label class="range shared"><span>Brightness <output></output></span><input type="range" name="brightness" min="5" max="100" step="5" value="80" data-unit="%"></label>

@@ -4,7 +4,8 @@
 // - He sloshes, slides, hops and squashes as gravity has it, and grips when it is not too steep.
 // - A tap on the button is a hand that strokes him. He likes it, more so every time. Held down, it
 //   squeezes him flat until it lets go.
-// - He comes up to the glass for a knock. After two or more he gives the same rhythm back.
+// - A knock makes rings on the glass, and he jumps and comes up to it. After two or more knocks he
+//   gives the same rhythm back, with rings of his own.
 // - Shaking makes him dizzy.
 // - Left alone he looks around, hops about, stretches, and watches his feeler.
 //
@@ -20,6 +21,8 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+
+#include "quick.h"
 
 namespace pet {
 
@@ -40,7 +43,7 @@ inline void operator+=(Vec &a, Vec b) { a = a + b; }
 inline void operator-=(Vec &a, Vec b) { a = a - b; }
 inline float dot(Vec a, Vec b) { return a.x * b.x + a.y * b.y; }
 inline float cross(Vec a, Vec b) { return a.x * b.y - a.y * b.x; }
-inline float length(Vec a) { return sqrtf(dot(a, a)); }
+inline float length(Vec a) { return quick::root(dot(a, a)); }
 inline Vec mix(Vec a, Vec b, float t) { return a + (b - a) * t; }
 inline float mix(float a, float b, float t) { return a + (b - a) * t; }
 inline float least(float a, float b) { return a < b ? a : b; }
@@ -53,9 +56,9 @@ inline float clamp(float x, float low, float high) { return x < low ? low : x > 
 enum Color : uint8_t { WHITE, INK, BLUSH, LIGHT, BODY, DEEP, MOUTH, TONGUE, HEART, GLOVE, CUFF, COLORS };
 
 struct Shape {
-  enum Kind : uint8_t { OVAL, LINE, GLOW };
+  enum Kind : uint8_t { OVAL, LINE, GLOW, RING };  // a ring has its radius in b.x
   Vec a, b, c;    // centre and two half axes at right angles, or both ends of a line
-  float r;        // half the line's width
+  float r;        // half the width of a line or ring
   Kind kind;
   uint8_t color;
   uint8_t alpha;  // 0 to 32
@@ -76,6 +79,7 @@ struct Scene {
   void disc(Vec at, float r, uint8_t color, int alpha = 32) { oval(at, {r, 0}, {0, r}, color, alpha); }
   void line(Vec a, Vec b, float r, uint8_t color, int alpha = 32) { add({a, b, {0, 0}, r, Shape::LINE, color, (uint8_t)alpha, 0, 0, 0, 0}); }
   void glow(Vec at, float r, uint8_t color, int alpha) { add({at, {r, 0}, {0, r}, 0, Shape::GLOW, color, (uint8_t)alpha, 0, 0, 0, 0}); }
+  void ring(Vec at, float radius, float r, uint8_t color, int alpha) { add({at, {radius, 0}, {0, radius}, r, Shape::RING, color, (uint8_t)alpha, 0, 0, 0, 0}); }
   void bodyGoesHere() { behind = count; }
 
  private:
@@ -86,9 +90,9 @@ struct Scene {
       low = {least(s.a.x, s.b.x) - s.r, least(s.a.y, s.b.y) - s.r};
       high = {most(s.a.x, s.b.x) + s.r, most(s.a.y, s.b.y) + s.r};
     } else {
-      const Vec half = {sqrtf(s.b.x * s.b.x + s.c.x * s.c.x), sqrtf(s.b.y * s.b.y + s.c.y * s.c.y)};
-      low -= half;
-      high += half;
+      const Vec half = {quick::root(s.b.x * s.b.x + s.c.x * s.c.x), quick::root(s.b.y * s.b.y + s.c.y * s.c.y)};
+      low -= half + Vec{s.r, s.r};
+      high += half + Vec{s.r, s.r};
     }
     s.left = (int16_t)clamp(low.x - 1, 0, SCREEN_W);
     s.right = (int16_t)clamp(high.x + 2, 0, SCREEN_W);
@@ -134,6 +138,13 @@ class Painter {
 
   // Draw screen rows y0 to y1 as RGB565, taking every step-th pixel in both directions.
   void render(const Scene &scene, int y0, int y1, int step, uint16_t *out) const {
+    if (step == 1) {
+      for (int y = y0; y < y1; y++, out += SCREEN_W) {
+        paintRow(scene, y, out);
+        if (swap) swapRow(out);
+      }
+      return;
+    }
     uint16_t row[SCREEN_W];
     for (int y = y0; y < y1; y += step) {
       paintRow(scene, y, row);
@@ -150,6 +161,16 @@ class Painter {
   Rgb own = {90, 220, 190};
   int mood = -1;
   bool swap = false;
+
+  static void swapRow(uint16_t *row) {
+    static_assert(SCREEN_W % 2 == 0, "two pixels at a time");
+    for (int i = 0; i < SCREEN_W; i += 2) {
+      uint32_t two;
+      memcpy(&two, row + i, 4);
+      two = (two & 0x00FF00FF) << 8 | (two >> 8 & 0x00FF00FF);
+      memcpy(row + i, &two, 4);
+    }
+  }
 
   static Rgb blend(Rgb a, Rgb b, float t) { return {mix(a.r, b.r, t), mix(a.g, b.g, t), mix(a.b, b.b, t)}; }
   static Rgb times(Rgb a, float s) { return {a.r * s, a.g * s, a.b * s}; }
@@ -188,7 +209,7 @@ class Painter {
       if (b.y <= y || a.y >= y + 1 || a.y == b.y) continue;
       if (!hit) memset(cover, 0, sizeof cover);
       hit = true;
-      const float slope = (b.x - a.x) / (b.y - a.y);
+      const float slope = (b.x - a.x) * quick::over(b.y - a.y);
       const float from = most(a.y, y), to = least(b.y, y + 1);
       float x0 = clamp(a.x + (from - a.y) * slope, 0, SCREEN_W - 0.01f), x1 = clamp(a.x + (to - a.y) * slope, 0, SCREEN_W - 0.01f);
       if (x0 > x1) {
@@ -205,7 +226,7 @@ class Painter {
         cover[first] += tall * part;
         cover[first + 1] += tall * (1 - part);
       } else {
-        const float per = tall / (x1 - x0);
+        const float per = tall * quick::over(x1 - x0);
         float before = 0;
         for (int x = first; x <= last; x++) {  // the area to the right of the piece, pixel by pixel
           const float in = most(x0, x), out = least(x1, x + 1);
@@ -227,20 +248,26 @@ class Painter {
     const uint16_t *even = back[y & 1 ? 3 : 0], *odd = back[y & 1 ? 1 : 2];
     const int cx = (int)scene.center.x, dy = y - (int)scene.center.y;
     int squared = cx * cx + dy * dy;
-    for (int x = 0; x < SCREEN_W; x++) {
+    int more = 1 - 2 * cx;  // to the square of the next pixel
+    auto shade = [&](const uint16_t *of) {
       const int i = RAMP - 1 - (squared >> 8);
-      row[x] = (x & 1 ? odd : even)[i < 0 ? 0 : i];
-      squared += 2 * (x - cx) + 1;
+      squared += more;
+      more += 2;
+      return of[i < 0 ? 0 : i];
+    };
+    for (int x = 0; x < SCREEN_W; x += 2) {
+      row[x] = shade(even);
+      row[x + 1] = shade(odd);
     }
   }
 
   // Shaded as a dome: for a circle or an oval that is exact, and for all he makes of it it will do.
   void paintBody(const Scene &scene, int y, uint16_t *row, const float *cover, float left, float right) const {
     const uint16_t *even = ramp[y & 1 ? 3 : 0], *odd = ramp[y & 1 ? 1 : 2];
-    const float v = clamp((y + 0.5f - (scene.top + scene.bottom) * 0.5f) / most(1, (scene.bottom - scene.top) * 0.5f), -1, 1);
-    const float half = most(1, (right - left) * 0.5f), tall = 1 - v * v, wide = sqrtf(tall);
+    const float v = clamp((y + 0.5f - (scene.top + scene.bottom) * 0.5f) * quick::over(most(1, (scene.bottom - scene.top) * 0.5f)), -1, 1);
+    const float half = most(1, (right - left) * 0.5f), tall = 1 - v * v, wide = quick::root(tall);
     const int first = (int)left, last = least((int)right + 1, SCREEN_W - 1);
-    const float du = 1 / half;
+    const float du = quick::over(half);
     float u = (first + 0.5f - (left + right) * 0.5f) * du, sum = 0;
     for (int x = first; x <= last; x++, u += du) {
       sum += cover[x];
@@ -262,39 +289,75 @@ class Painter {
       const float reach = s.r + 0.5f, inner = most(0, s.r - 0.5f);
       const Vec d = s.b - s.a;
       const float py = y + 0.5f - s.a.y;
-      const float squared = dot(d, d), per = squared > 0.01f ? 1 / squared : 0;
+      const float squared = dot(d, d), per = squared > 0.01f ? quick::over(squared) : 0;
       // Only the part of the line that is near this row can reach it.
       float from = 0, to = 1;
       if (fabsf(d.y) > 0.01f) {
-        const float t = (py - reach) / d.y, u = (py + reach) / d.y;
+        const float perY = quick::over(d.y), t = (py - reach) * perY, u = (py + reach) * perY;
         from = clamp(least(t, u), 0, 1);
         to = clamp(most(t, u), 0, 1);
       }
       const float x0 = d.x * from, x1 = d.x * to;
       const int first = (int)most(s.left, s.a.x + least(x0, x1) - reach), last = (int)least(s.right, s.a.x + most(x0, x1) + reach + 1);
-      for (int x = first; x < last; x++) {
+      span(row, first, last, over, s.alpha, inner * inner, reach * reach, [&](int x) {
         const Vec p = {x + 0.5f - s.a.x, py}, off = p - d * clamp(dot(p, d) * per, 0, 1);
-        const float away = dot(off, off);
-        if (away < inner * inner) put(row[x], over, s.alpha);
-        else if (away < reach * reach) put(row[x], over, (int)(least(1, reach - sqrtf(away)) * s.alpha));
-      }
+        return dot(off, off);
+      }, [&](float away) { return least(1, reach - quick::root(away)); });
+      return;
+    }
+    if (s.kind == Shape::RING) {  // only what lies between its two edges, left and right of the middle
+      const float dy = y + 0.5f - s.a.y, out = s.b.x + s.r + 0.5f, in = s.b.x - s.r - 0.5f;
+      const float wide = quick::root(most(0, out * out - dy * dy)), hole = in > 0 ? quick::root(most(0, in * in - dy * dy)) : 0;
+      auto part = [&](float from, float to) {
+        const int last = (int)clamp(to + 1, s.left, s.right);
+        for (int x = (int)clamp(from, s.left, s.right); x < last; x++) {
+          const float dx = x + 0.5f - s.a.x, off = fabsf(quick::root(dx * dx + dy * dy) - s.b.x);
+          put(row[x], over, (int)(clamp(s.r + 0.5f - off, 0, 1) * s.alpha));
+        }
+      };
+      if (hole < 1) return part(s.a.x - wide, s.a.x + wide);
+      part(s.a.x - wide, s.a.x - hole);
+      part(s.a.x + hole + 1, s.a.x + wide);
       return;
     }
     const float px = s.left + 0.5f - s.a.x, py = y + 0.5f - s.a.y;
-    const float bb = most(0.01f, dot(s.b, s.b)), cc = most(0.01f, dot(s.c, s.c)), small = sqrtf(least(bb, cc));
+    const float bb = most(0.01f, dot(s.b, s.b)), cc = most(0.01f, dot(s.c, s.c)), small = quick::root(least(bb, cc));
     // In units of the half axes, where the oval is a circle of size 1.
-    float u = (px * s.b.x + py * s.b.y) / bb, v = (px * s.c.x + py * s.c.y) / cc;
-    const float du = s.b.x / bb, dv = s.c.x / cc, outer = 1 + 0.5f / small, inner = most(0, 1 - 0.5f / small);
-    for (int x = s.left; x < s.right; x++, u += du, v += dv) {
-      const float away = u * u + v * v;
-      if (s.kind == Shape::GLOW) {
+    const float perB = quick::over(bb), perC = quick::over(cc), soft = 0.5f * quick::over(small);
+    const float u = (px * s.b.x + py * s.b.y) * perB, v = (px * s.c.x + py * s.c.y) * perC;
+    const float du = s.b.x * perB, dv = s.c.x * perC, outer = 1 + soft, inner = most(0, 1 - soft);
+    auto awayAt = [&](int x) {
+      const float a = u + du * (x - s.left), b = v + dv * (x - s.left);
+      return a * a + b * b;
+    };
+    if (s.kind == Shape::GLOW) {
+      for (int x = s.left; x < s.right; x++) {
+        const float away = awayAt(x);
         if (away < 1) put(row[x], over, (int)((1 - away) * (1 - away) * s.alpha));
-      } else if (away < inner * inner) {
-        put(row[x], over, s.alpha);
-      } else if (away < outer * outer) {
-        put(row[x], over, (int)((outer - sqrtf(away)) * small * s.alpha));
       }
+      return;
     }
+    span(row, s.left, s.right, over, s.alpha, inner * inner, outer * outer, awayAt,
+         [&](float away) { return (outer - quick::root(away)) * small; });
+  }
+
+  // Paint the part of a shape that is in this row. away(x) tells how far a pixel is from the middle,
+  // squared: below solid it is all inside, from none on it is outside, and in between cover(away) of it is
+  // covered. The shapes have no dents, so what is between two solid pixels is solid too.
+  template <typename Away, typename Cover>
+  static void span(uint16_t *row, int first, int last, uint16_t over, int alpha, float solid, float none, Away away, Cover cover) {
+    auto edge = [&](int x) {  // returns false when it gets to the solid part
+      const float a = away(x);
+      if (a < solid) return false;
+      if (a < none) put(row[x], over, (int)(cover(a) * alpha));
+      return true;
+    };
+    while (first < last && edge(first)) first++;
+    while (first < last && edge(last - 1)) last--;
+    if (alpha >= 32)
+      for (int x = first; x < last; x++) row[x] = over;
+    else
+      for (int x = first; x < last; x++) row[x] = blend(row[x], over, alpha);
   }
 };
 
@@ -312,6 +375,14 @@ class Simulation {
     for (Bubble &b : bubbles) b = {{random(-0.5f, 0.5f), random(-0.6f, 0.5f)}, random(1.2f, 2.8f)};
   }
 
+  // He is about to be shown again. What happened to the display meanwhile was not a knock, nor is the
+  // press of the button that brought him here.
+  void enter() {
+    untouched = calm = 0;
+    maybe = -1;
+    moving = true;
+  }
+
   // gx, gy, gz: the pull in g, in screen directions (z into the screen). turning: how fast the
   // display is being turned, in radians/s. button: whether it is down.
   void step(float dt, float gx, float gy, float gz, float turning, bool button) {
@@ -321,7 +392,8 @@ class Simulation {
     think(dt);
     moveHand(dt, button);
     // His world is much larger than the display, so he would hardly notice being shaken by a hand.
-    const Vec real = {gx, gy}, extra = (real - steady) * 1.4f;
+    // A knock does not throw him about, as it would be all that is seen of it: he jumps by himself.
+    const Vec real = maybe >= 0 ? steady : Vec{gx, gy}, extra = (real - steady) * 1.4f;
     steady += (real - steady) * least(1, dt / 0.13f);
     const Vec swing = real + extra * least(1, 3 / most(0.01f, length(extra)));
     constexpr int PARTS = 2;
@@ -338,6 +410,7 @@ class Simulation {
     s.dizzy = clamp(dizzy, 0, 1);
     s.joy = joy;
     drawOutline(s);
+    drawRipples(s);
     drawFeeler(s);
     s.bodyGoesHere();
     drawInside(s);
@@ -359,7 +432,7 @@ class Simulation {
   uint32_t answers() const { return answerCount; }
 
  private:
-  enum Doing : uint8_t { FALLING, IDLE, LOOK, HOP, STRETCH, WATCH, COME, LISTEN, ANSWER, STROKED, SQUEEZED, DIZZY };
+  enum Doing : uint8_t { FALL, IDLE, LOOK, HOP, STRETCH, WATCH, COME, LISTEN, ANSWER, STROKED, SQUEEZED, DIZZY };
   enum Eyes : uint8_t { OPEN, HAPPY, TIGHT, SWIRL };
 
   struct Point {
@@ -389,6 +462,7 @@ class Simulation {
   static constexpr float PER_STEP = 1 / 118.4f;  // s
   static constexpr float FEELER = 9;             // length of each half
   static constexpr float HAND = 15;
+  static constexpr float CLOSER = 0.3f;          // how much larger he is at the glass
   static constexpr int MAX_KNOCKS = 8;
 
   Point skin[SKIN], feeler[2];
@@ -413,14 +487,21 @@ class Simulation {
 
   // Knocks
   Vec before = {0, 1};
-  float beforeZ = 0, stillFor = 0, maybe = -1, untouched = 1;
+  float beforeZ = 0, maybe = -1, untouched = 1;  // maybe: s since a jolt that could be a knock
+  float strongest = 0, peak = 0, calm = 0, turned = 0;
+  bool moving = false;              // the last jolt was no knock, and it has not been still since
+  struct Lie {
+    Vec p;
+    float z;
+  } lay = {{0, 1}, 0}, sum = {{0, 0}, 0};  // how it lay before the jolt, and since
+  int samples = 0;
   bool wasDown = false;
   uint32_t knockCount = 0, answerCount = 0;
   float gaps[MAX_KNOCKS];
   int heard = 0, played = 0;
-  float sinceKnock = 100, sincePlayed = 0;
+  float sinceKnock = 100, sincePlayed = 0, longest = 0;
 
-  Doing doing = FALLING;
+  Doing doing = FALL;
   float since = 0, patience = 2;    // s spent on it, and until he does something else
   float tall = 1, wantTall = 1;     // his shape: more than 1 is stretched
   float near = 0;                   // how close he is to the glass
@@ -442,6 +523,12 @@ class Simulation {
   Bubble bubbles[5];
   Bit bits[14] = {};
   int nextBit = 0;
+  struct Ripple {
+    Vec at;
+    float age;  // s
+    Color color;
+  } ripples[6] = {{{0, 0}, 9, WHITE}, {{0, 0}, 9, WHITE}, {{0, 0}, 9, WHITE}, {{0, 0}, 9, WHITE}, {{0, 0}, 9, WHITE}, {{0, 0}, 9, WHITE}};
+  int nextRipple = 0;
 
   float random(float low, float high) {
     seed = seed * 1664525 + 1013904223;
@@ -474,43 +561,84 @@ class Simulation {
     else dizzy = most(0, dizzy - dt * 0.55f);
   }
 
-  // A knock is a jolt out of the blue, without a turn. Pressing a button jolts the display as well,
-  // and so does the start of a shake, so wait a moment to see whether it was one of those.
+  // A knock is a jolt that is over at once: it can be several g and rattle the display for a tenth of a
+  // second, but then that lies as it did before. While it is being shaken or turned it does not, so wait
+  // a moment to see. Pressing the button jolts it as well. Measured on the board, with real knocks.
   void listen(float dt, Vec pull, float z, float turning, bool button) {
     const Vec d = pull - before;
-    const float jolt = sqrtf(dot(d, d) + (z - beforeZ) * (z - beforeZ));
+    const float jolt = quick::root(dot(d, d) + (z - beforeZ) * (z - beforeZ));
     before = pull;
     beforeZ = z;
     if (button != wasDown) untouched = 0;
     wasDown = button;
     untouched += dt;
     sinceKnock += dt;
+    strongest *= 1 - 3 * dt;
 
-    if (jolt > KNOCK && stillFor > 0.09f && maybe < 0 && turning < 1.5f) maybe = 0;
-    stillFor = jolt > KNOCK * 0.5f || turning > 2 ? 0 : stillFor + dt;
-    if (maybe < 0) return;
+    if (maybe < 0) {
+      if (jolt > QUIET || turning > 1) calm = 0;
+      else calm += dt;
+      if (calm > 0.08f) moving = false;
+      if (jolt > most(KNOCK, strongest * 0.22f) && !moving && untouched > 0.15f) {
+        maybe = 0;
+        strongest = peak = jolt;
+        lay = {slow, slowZ};
+        sum = {{0, 0}, 0};
+        turned = 0;
+        samples = 0;
+      }
+      return;
+    }
     maybe += dt;
-    if (untouched < 0.15f || turning > 2.5f) maybe = -1;
-    else if (maybe > 0.09f) {
-      const bool shaken = upset > 0.45f || dizzy > 0.4f;
+    strongest = most(strongest, jolt);
+    peak = most(peak, jolt);
+    if (maybe > 0.04f) {  // it rattles about how it lies
+      sum.p += pull;
+      sum.z += z;
+      turned += turning;
+      samples++;
+    }
+    if (untouched < 0.15f) {
       maybe = -1;
-      if (!shaken) knock();
+    } else if (maybe > DECIDE) {
+      const float per = 1.0f / samples;
+      const Vec off = sum.p * per - lay.p;
+      const float offZ = sum.z * per - lay.z;
+      maybe = -1;
+      calm = 0;
+      if (dot(off, off) + offZ * offZ < 0.42f * 0.42f && turned * per < 2.2f && dizzy < 0.4f) {
+        if (peak > (inRhythm() ? NEXT_KNOCK : FIRST_KNOCK)) knock();
+      } else {
+        moving = true;
+      }
     }
   }
-  static constexpr float KNOCK = 0.22f;  // g within a frame
+  static constexpr float KNOCK = 0.35f, QUIET = 0.15f;  // g within a frame
+  // Handling the display jolts it by up to 1 g, and a knock by 2 to 7. Those after the first can be much
+  // lighter, but then a knock is to be expected.
+  static constexpr float FIRST_KNOCK = 1.3f, NEXT_KNOCK = 0.45f;
+  bool inRhythm() const { return (doing == COME || doing == LISTEN) && sinceKnock < PAUSE; }
+  static constexpr float DECIDE = 0.15f;                // s; two knocks are further apart
 
   void knock() {
     knockCount++;
     if (doing == DIZZY || doing == SQUEEZED) return;
     const bool first = sinceKnock > PAUSE || doing == ANSWER;
-    if (first) heard = 0;
+    if (first) heard = 0, longest = 0;
     if (heard < MAX_KNOCKS) gaps[heard++] = first ? 0 : sinceKnock;
+    if (!first) longest = most(longest, sinceKnock);
     sinceKnock = 0;
     flash = 1;
-    if (first && near < 0.3f) fright = 0.35f;
+    ripple({SCREEN_W / 2.0f, SCREEN_H / 2.0f}, WHITE);
+    if (first && near < 0.3f) {
+      fright = 0.35f;
+      if (airborne == 0) leap(up * 130);
+    }
     start(first ? COME : LISTEN);
   }
-  static constexpr float PAUSE = 1.0f;  // s without a knock, which ends a rhythm
+  static constexpr float PAUSE = 1.0f;  // s without a knock, which ends a rhythm at the latest
+  // A quick rhythm is over sooner, so that he answers before the next one.
+  float pause() const { return heard > 1 ? clamp(longest * 1.8f, 0.45f, PAUSE - 0.1f) : PAUSE; }
 
   // -------------------------------------------------------------------------------------------
   // Behaviour
@@ -527,7 +655,7 @@ class Simulation {
     blink = blink < -0.11f ? random(1.2f, 4.5f) : blink - dt;
 
     if (dizzy > 0.75f && doing != DIZZY) start(DIZZY);
-    if (free() && airborne > 0.22f && doing != HOP && !lying) start(FALLING);
+    if (free() && airborne > 0.22f && doing != HOP && !lying) start(FALL);
 
     Face want = {0.35f + 0.5f * joy, 0, 1, 1, 0.25f + 0.75f * joy, {0, 0}};
     Eyes wantEyes = OPEN;
@@ -535,7 +663,7 @@ class Simulation {
     wantTall = 1.02f + 0.025f * sinf(time * 2.3f);  // breathing
 
     switch (doing) {
-      case FALLING:
+      case FALL:
         want.smile = -0.2f;
         want.open = airborne > 0.1f ? 0.75f : 0.2f;
         want.wide = 1.18f;
@@ -596,7 +724,7 @@ class Simulation {
         want.wide = 1.22f;
         want.smile = 0.5f;
         want.gaze = {0, 0};
-        if (sinceKnock > PAUSE - 0.1f && heard > 1) {
+        if (heard > 1 && sinceKnock > pause()) {
           start(ANSWER);
           played = 0;
           sincePlayed = 0;
@@ -615,11 +743,15 @@ class Simulation {
           played++;
           sincePlayed = 0;
           flash = 1;
-          tall = 0.7f;
-          leap(up * 95);
+          tall = 0.62f;
+          // As high as he can and still be down for the next one.
+          const float next = played < heard ? gaps[played] : 0.45f;
+          leap(up * clamp(next * GRAVITY * 0.35f, 60, 150));
+          ripple(center, CUFF);
         }
         if (played == heard) {
           wantEyes = sincePlayed > 0.3f ? HAPPY : OPEN;
+          want.blush = 1;
           if (sincePlayed > 1.6f) rest();
         }
         break;
@@ -749,7 +881,7 @@ class Simulation {
     } else if (stroke < 1) {
       stroke = least(1, stroke + dt / 0.62f);
       const float x = side * mix(-1.05f, 1.05f, stroke * stroke * (3 - 2 * stroke));
-      to = {x * RADIUS, RADIUS * 0.98f * sqrtf(most(0.05f, 1 - x * x * 0.62f)) + HAND - 7};
+      to = {x * RADIUS, RADIUS * 0.98f * quick::root(most(0.05f, 1 - x * x * 0.62f)) + HAND - 7};
       speed = 26;
       touching = true;
       if (stroke >= 1) {
@@ -777,7 +909,7 @@ class Simulation {
     const Vec d = s.p - from;
     const float away = length(d);
     if (away >= r || away < 0.01f) return;
-    const Vec fix = d * ((r - away) / away * firm);
+    const Vec fix = d * ((r - away) * quick::over(away) * firm);
     s.p += fix;
     s.was += fix * 0.8f;
   }
@@ -802,11 +934,11 @@ class Simulation {
       along += dot(around[i], d);
       across += cross(around[i], d);
     }
-    const float per = 1 / most(0.01f, sqrtf(along * along + across * across));
+    const float per = 1 / most(0.01f, quick::root(along * along + across * across));
     along *= per;
     across *= per;
 
-    const float big = RADIUS * (1 + 0.1f * near), wide = big / tall, high = big * tall;
+    const float big = RADIUS * (1 + CLOSER * near), wide = big / tall, high = big * tall;
     for (int i = 0; i < SKIN; i++) {
       Point &s = skin[i];
       const Vec a = around[i], d = {a.x * along - a.y * across, a.x * across + a.y * along};
@@ -831,7 +963,7 @@ class Simulation {
         Point &a = skin[i], &b = skin[(i + 1) % SKIN];
         const Vec d = b.p - a.p;
         const float l = most(0.01f, length(d));
-        const Vec fix = d * ((l - link) / l * (l > link ? 0.16f : 0.3f));
+        const Vec fix = d * ((l - link) * quick::over(l) * (l > link ? 0.16f : 0.3f));
         a.p += fix;
         b.p -= fix;
       }
@@ -847,7 +979,7 @@ class Simulation {
       const Vec start = here;
       for (int i = 0; i < SKIN; i++) {
         const Vec next = i + 1 < SKIN ? skin[i + 1].p : start, d = next - last;
-        skin[i].p += Vec{d.y, -d.x} * (out / most(0.01f, length(d)));
+        skin[i].p += Vec{d.y, -d.x} * (out * quick::over(most(0.01f, length(d))));
         last = here;
         here = next;
       }
@@ -875,7 +1007,7 @@ class Simulation {
       Vec root = crown;
       for (Point &f : feeler) {
         const Vec d = f.p - root;
-        f.p = root + d * (FEELER / most(0.01f, length(d)));
+        f.p = root + d * (FEELER * quick::over(most(0.01f, length(d))));
         root = f.p;
       }
     }
@@ -979,7 +1111,14 @@ class Simulation {
     nextBit = (nextBit + 1) % (sizeof bits / sizeof *bits);
   }
 
+  // A ring on the glass that spreads from there.
+  void ripple(Vec at, Color color) {
+    ripples[nextRipple] = {at, 0, color};
+    nextRipple = (nextRipple + 1) % (sizeof ripples / sizeof *ripples);
+  }
+
   void moveBits(float dt) {
+    for (Ripple &r : ripples) r.age += dt;
     for (Bit &b : bits) {
       if (b.life <= 0) continue;
       b.life -= dt;
@@ -1040,7 +1179,8 @@ class Simulation {
 
   void drawFace(Scene &s) const {
     // Squeezed jelly has a squeezed face, but less so.
-    const float sx = mix(1, halfWide / RADIUS, 0.65f), sy = mix(1, halfTall / RADIUS, 0.65f), close = 1 + 0.14f * near;
+    const float usual = RADIUS * (1 + CLOSER * near);
+    const float sx = mix(1, halfWide / usual, 0.65f), sy = mix(1, halfTall / usual, 0.65f), close = 1 + (CLOSER + 0.04f) * near;
     auto at = [&](float x, float y) { return faceAt.p + own({x * sx * close, y * sy * close}); };
     const Vec x = right * (sx * close), y = up * (sy * close);
     const Vec shift = {face.gaze.x * 1.5f, face.gaze.y};
@@ -1098,6 +1238,14 @@ class Simulation {
       const Vec next = at + wide * t + rise * (t * t);
       s.line(last, next, r, INK);
       last = next;
+    }
+  }
+
+  void drawRipples(Scene &s) const {
+    constexpr float LASTS = 0.7f;
+    for (const Ripple &r : ripples) {
+      const float t = r.age / LASTS;
+      if (t < 1) s.ring(r.at, 12 + 140 * t * (2 - t), 3.2f - 2 * t, r.color, (int)(28 * (1 - t)));
     }
   }
 

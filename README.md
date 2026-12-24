@@ -6,12 +6,13 @@ Uses a Waveshare ESP32-S3-LCD-1.47B (172x320, ST7789) as a small USB display.
 ## App
 
 A Mac app for editing what the display shows: a scrolling marquee, a liquid, a stick figure trying to stand up
-straight, a marble maze, a room behind the glass, an iridescent film, or a small world with a history of its own. Plug the display in and change things; the app says when they are saved and it is safe to unplug.
+straight, a marble maze, a room behind the glass, an iridescent film, a small world with a history of its own, or a pet made of jelly. Plug the display in and change things; the app says when they are saved and it is safe to unplug.
 The display runs all of this by itself, and comes back with it whenever it gets power, from a computer or a charger.
 
 To change what it shows without a computer, press its BOOT button for the next screen or RESET for the one before. The
-order is marquee, liquid, stick figure, maze, room, iridescent, world. Twisting the display over and back twice, quickly, as if turning a key, also
-moves on to the next. The display remembers the choice, and the app follows it.
+order is marquee, liquid, stick figure, maze, room, iridescent, world, pet. Twisting the display over and back twice, quickly, as if turning a key, also
+moves on to the next. The display remembers the choice, and the app follows it. While the pet is showing, BOOT is a hand
+that strokes him, so leave him with a twist or RESET.
 
 RESET restarts the display, so it takes a moment. Do not hold BOOT while pressing RESET or plugging in: the display then
 stays dark, waiting for new firmware, until you press RESET again.
@@ -65,8 +66,9 @@ c++ -std=c++17 -O3 tools/world_lab.cpp -o /tmp/world_lab -lpthread -lz
 The iridescent film changes colour with the angle you hold it at, and swirls when you shake it. Flip through its palettes in
 the app. They are in `app/palettes.js`, six colours each; to add one, only the app has to be packaged again.
 
-A pet called Blot is on the way, but not on the display yet: `firmware/src/pet.h`. To try him in a browser, make a page
-of him, which needs clang and lld:
+The pet is called Blot. Press BOOT to stroke him, or hold it to squeeze him. Knock on the display and he comes to the glass;
+knock a rhythm and he knocks it back. Shaking makes him dizzy. He is in `firmware/src/pet.h`. To try him in a browser, make
+a page of him, which needs clang and lld:
 
 ```sh
 firmware/tools/preview_pet.sh /tmp/pet.html
@@ -120,10 +122,12 @@ what the display shows, except for which screen, which both take from the displa
 .venv/bin/python tinydisplay.py iridescent --palette Aurora --detail 4
 .venv/bin/python tinydisplay.py world --pace 1        # --new ends the one there is and begins another
 .venv/bin/python tinydisplay.py chronicle
+.venv/bin/python tinydisplay.py pet --color "#5adcbe"
 .venv/bin/python tinydisplay.py brightness 50
 ```
 
-The last seven are saved on the display. The others need the computer, and are gone when the power is.
+The display remembers its own screens and the brightness. The test pattern, text, images and clock need the computer, and are
+gone when the power is.
 
 From Python:
 

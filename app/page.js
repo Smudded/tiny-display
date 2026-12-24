@@ -139,6 +139,7 @@ async function configure() {
   await send("room", "room", s.room_color, s.room_tree);
   await send("iridescent", "iridescent", PALETTES[s.palette], s.iridescent_detail, s.iridescent_flow);
   await send("world", "world", s.world_pace);
+  await send("pet", "pet", s.pet_color);
   const { text, points, color, background, rotation } = s;
   await send("marquee", "marquee", { text, points, color, background, rotation });
   if (problem()) return;

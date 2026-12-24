@@ -11,8 +11,10 @@ cat > "$work/math.h" <<'H'
 extern "C" { float sinf(float); float cosf(float); float atan2f(float, float); }
 #define sqrtf __builtin_sqrtf
 #define fabsf __builtin_fabsf
+#define ceilf __builtin_ceilf
+#define floorf __builtin_floorf
 H
-echo 'extern "C" void *memset(void *, int, __SIZE_TYPE__);' > "$work/string.h"
+echo 'extern "C" void *memset(void *, int, __SIZE_TYPE__); extern "C" void *memcpy(void *, const void *, __SIZE_TYPE__);' > "$work/string.h"
 
 clang++ --target=wasm32 -std=c++17 -O2 -ffreestanding -fno-builtin -fno-exceptions -fno-rtti -fno-threadsafe-statics \
   -nostdlib -isystem "$work" -Wl,--no-entry -Wl,--allow-undefined -Wl,--strip-all -o "$work/pet.wasm" "$here/preview_pet.cpp"

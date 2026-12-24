@@ -66,7 +66,7 @@ input { width: 100%; height: 44px; margin: 0; accent-color: var(--key) }
   };
   const STEP = 1 / 59.2;            // s, one refresh of the display
   const G = 2600;                   // CSS pixels/s^2 that feel like 1 g
-  const RING = [0.8, -0.4, 0.2, -0.1, 0.05];  // g, what a knock does to the motion sensor
+  const RING = [2.4, -1.2, 0.6, -0.3, 0.1];  // g, what a knock does to the motion sensor
 
   let pet, down = false, flat = 0, laid = false, paused = matchMedia("(prefers-reduced-motion: reduce)").matches;
   let grabbed = null, shaking = false, ring = RING.length, clock = 0;

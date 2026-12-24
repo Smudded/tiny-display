@@ -26,7 +26,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps, ImageSequence
 from serial.tools import list_ports
 
 WIDTH, HEIGHT = 172, 320
-INFO, RAW, ZLIB, BACKLIGHT, LIQUID, SNAPSHOT, STICKMAN, MARQUEE, SPEED, SAVE, SHOW, MAZE, ROOM, IRIDESCENT, WORLD, CHRONICLE, TRICK = range(17)
+INFO, RAW, ZLIB, BACKLIGHT, LIQUID, SNAPSHOT, STICKMAN, MARQUEE, SPEED, SAVE, SHOW, MAZE, ROOM, IRIDESCENT, WORLD, CHRONICLE, TRICK, PET = range(18)
 # What the stick figure can be asked to do, as in firmware/src/stickman.h
 TRICKS = dict(walk=1, stretch=2, fist=3, gum=4, bubbles=5, soccer=6, paddle=7, dog=8, throw=9, trip=10, lift=16, turn=17, paint=18,
               hat=19, fireworks=20, rainbow=21, butterflies=22, nova=23, glow=24)
@@ -161,6 +161,11 @@ class TinyDisplay:
         new ends the one there is and begins another."""
         self._last = None
         self._command(WORLD, payload=bytes((pace, new)))
+
+    def pet(self, color="#5adcbe"):
+        """Switch to the board's pet, who is made of jelly."""
+        self._last = None
+        self._command(PET, payload=bytes(ImageColor.getrgb(color)[:3]))
 
     def chronicle(self, smaller=False):
         """What has happened in the world, as (year, how much it matters from 1 to 5, text), oldest first."""
@@ -338,7 +343,7 @@ def main():
     p = sub.add_parser("image", help="show an image or animated GIF")
     p.add_argument("path")
     p.add_argument("--once", action="store_true", help="play a GIF once instead of looping")
-    p = sub.add_parser("marquee", help="scroll text; this and the next six are remembered without a computer")
+    p = sub.add_parser("marquee", help="scroll text; the display remembers this and its other own screens without a computer")
     p.add_argument("text")
     p.add_argument("--color", default="#ffb000")
     p.add_argument("--background", default="#000000")
@@ -368,6 +373,8 @@ def main():
     p.add_argument("--pace", type=int, default=1, choices=range(0, 4), metavar="0-3",
                    help="a year every minute (0), 10 seconds (1) or 2 seconds (2), or as fast as it can (3)")
     p.add_argument("--new", action="store_true", help="end the world there is, for good, and begin another")
+    p = sub.add_parser("pet", help="show a pet made of jelly, to stroke with the BOOT button")
+    p.add_argument("--color", default="#5adcbe")
     p = sub.add_parser("chronicle", help="tell what has happened in that world")
     p.add_argument("--smaller", action="store_true", help="smaller events too")
     p = sub.add_parser("brightness", help="set the backlight, 0-100")
@@ -402,6 +409,8 @@ def main():
                 d.iridescent(palettes()[args.palette], args.detail, args.flow)
             elif args.command == "world":
                 d.world(args.pace, args.new)
+            elif args.command == "pet":
+                d.pet(args.color)
             elif args.command == "chronicle":
                 for year, _, text in d.chronicle(args.smaller):
                     print(f"{year:6}  {text}")
@@ -413,7 +422,7 @@ def main():
                 while True:
                     d.show(clock_image(d.size))
                     time.sleep(1 - time.time() % 1)
-            if args.command in ("marquee", "liquid", "stickman", "maze", "room", "iridescent", "world", "brightness"):
+            if args.command in ("marquee", "liquid", "stickman", "maze", "room", "iridescent", "world", "pet", "brightness"):
                 d.save()
     except KeyboardInterrupt:
         pass
