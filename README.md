@@ -6,18 +6,37 @@ Uses a Waveshare ESP32-S3-LCD-1.47B (172x320, ST7789) as a small USB display.
 ## App
 
 A Mac app for editing what the display shows: a scrolling marquee, a liquid, a stick figure trying to stand up
-straight, a marble maze, a room behind the glass, or an iridescent film. Plug the display in and change things; the app says when they are saved and it is safe to unplug.
+straight, a marble maze, a room behind the glass, an iridescent film, or a small world with a history of its own. Plug the display in and change things; the app says when they are saved and it is safe to unplug.
 The display runs all of this by itself, and comes back with it whenever it gets power, from a computer or a charger.
 
 To change what it shows without a computer, press its BOOT button for the next screen or RESET for the one before. The
-order is marquee, liquid, stick figure, maze, room, iridescent. Twisting the display over and back twice, quickly, as if turning a key, also
+order is marquee, liquid, stick figure, maze, room, iridescent, world. Twisting the display over and back twice, quickly, as if turning a key, also
 moves on to the next. The display remembers the choice, and the app follows it.
 
 RESET restarts the display, so it takes a moment. Do not hold BOOT while pressing RESET or plugging in: the display then
 stays dark, waiting for new firmware, until you press RESET again.
 
+### Bluetooth
+
+The display can also get its power from elsewhere, and the app then reaches it over Bluetooth: switch on "Use Bluetooth when
+the display is not plugged in here". The first time, the display shows a code of six digits for you to type, so nobody can
+take it over without seeing it. After that the computer or phone connects by itself. USB goes first if both are possible.
+
+It talks with one at a time, so close the app on one device to use it on another. Pictures and the commands below only work over USB,
+and the preview in the app is slower over Bluetooth. If pairing goes wrong, for example after erasing the display, forget "Tiny Display" in the
+Bluetooth settings of the computer or phone and connect again. macOS asks whether the app may use Bluetooth, and asks again
+for every new build, as it is not signed by a known developer. The other end of the connection is `firmware/src/ble.h`.
+
 In the maze, hold the display flat, like a tray, and tilt it to roll the marble to the green target. Holes send it back to
 the start, and are only ever in dead ends. Every maze is new.
+
+Left in peace, the stick figure walks about, chews gum, or takes out a toy: a magic wand, soap bubbles, a soccer ball or a
+paddle ball. The wand knows nine spells: fireworks, a rainbow, butterflies, a shock wave, new
+colours for the objects or for himself, a hat, and lifting an object or turning it into another.
+A small dog likes to steal the soccer ball. After a chase it brings the ball back, or keeps it.
+
+The buttons under "Stick figure" in the app have him do any of it right away, or as soon as he is back on his feet.
+They can also throw something at him or trip him. For soccer, the dog and a walk, one side of the display has to be level.
 
 The room is seen from wherever you are: tilt the display to look around in it, and knock on it to switch the lamp. Left
 alone, the view wanders, and the lamp goes out and on again by itself. There are things to find; `firmware/src/room.h`
@@ -27,6 +46,20 @@ begins with a list of them, if you would rather know. Its light is worked out be
 ```sh
 cd firmware
 c++ -std=c++17 -O3 tools/bake_room.cpp -o /tmp/bake_room -lpthread && /tmp/bake_room src/room.bin
+```
+
+The world makes its own history, also while another screen is showing: peoples settle, trade, fight and fall, and the land
+changes under them. Tilt the display to turn its wind, or shake it for an earthquake. The app sets its pace, tells its
+chronicle and can begin a new one. It is saved every 5 minutes, or every 10 while another screen is showing, so losing
+power or pressing RESET takes it back by up to that much. Without power, time stands still in it. The rules are in
+`firmware/src/world.h`. To try them out on a computer:
+
+```sh
+cd firmware
+c++ -std=c++17 -O3 tools/world_lab.cpp -o /tmp/world_lab -lpthread -lz
+/tmp/world_lab survey 200 20000                    # how different many worlds become
+/tmp/world_lab story 187 3000                      # the chronicle of one
+/tmp/world_lab film worlds.html 6000 187 "A name"  # a page to watch it on
 ```
 
 The iridescent film changes colour with the angle you hold it at, and swirls when you shake it. Flip through its palettes in
@@ -74,9 +107,12 @@ what the display shows, except for which screen, which both take from the displa
 .venv/bin/python tinydisplay.py --rotate 90 marquee "hello" --speed 120
 .venv/bin/python tinydisplay.py liquid --color "#ff5a1f" --level 50
 .venv/bin/python tinydisplay.py stickman --objects 8
+.venv/bin/python tinydisplay.py trick fireworks
 .venv/bin/python tinydisplay.py maze --size 3 --holes 6
 .venv/bin/python tinydisplay.py room --color "#7a4b5a" --tree
 .venv/bin/python tinydisplay.py iridescent --palette Aurora --detail 4
+.venv/bin/python tinydisplay.py world --pace 1        # --new ends the one there is and begins another
+.venv/bin/python tinydisplay.py chronicle
 .venv/bin/python tinydisplay.py brightness 50
 ```
 

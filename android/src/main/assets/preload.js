@@ -9,6 +9,7 @@
   const waiting = new Map();
   let calls = 0;
   let input = null; // from the display that is open
+  let onPairing = () => {};
 
   const call = (method, value) => new Promise((resolve, reject) => {
     waiting.set(++calls, { resolve, reject });
@@ -19,6 +20,8 @@
     const { id, value, error, event } = JSON.parse(data);
     if (event === "received") {
       input?.enqueue(Uint8Array.from(atob(value), (c) => c.charCodeAt(0)));
+    } else if (event === "pairing") {
+      onPairing();
     } else if (event === "closed") {
       input?.error(new Error("closed"));
       input = null;
@@ -36,11 +39,11 @@
     return btoa(text);
   }
 
-  const serialPort = (name) => ({
+  const makePort = (open) => ({
     getInfo: () => ({ usbVendorId: 0x303a, usbProductId: 0x1001 }), // the only kind there is a list of
 
-    async open() {
-      await call("open", name);
+    async open(options) {
+      await open(options);
       this.readable = new ReadableStream({
         start(controller) { input = controller; },
         cancel() { input = null; },
@@ -57,13 +60,20 @@
   });
 
   Object.defineProperty(navigator, "serial", {
-    value: { getPorts: async () => (await call("ports")).map(serialPort) },
+    value: { getPorts: async () => (await call("ports")).map((name) => makePort(() => call("open", name))) },
   });
+
+  // What bluetooth.js does on the Mac. The display is already open when this returns the port, if there is one.
+  window.bluetoothPort = async (pairing) => {
+    onPairing = pairing;
+    return await call("openNear") ? makePort(async () => {}) : null;
+  };
 
   window.app = {
     load: async () => JSON.parse(await call("load")),
     save: (settings) => call("save", JSON.stringify(settings)),
     watching: (on) => call("watching", on),
+    wireless: (on) => call("wireless", on),
     connected: async () => {}, // Android itself remembers which display opens the app
   };
 })();

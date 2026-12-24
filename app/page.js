@@ -1,21 +1,27 @@
 // The window: keeps the form, the settings file and the display in step.
+import { forgetBluetooth } from "./bluetooth.js";
 import { Display, TooOld } from "./display.js";
 import { TooLong, marqueeMessage } from "./marquee.js";
 import { PALETTES } from "./palettes.js";
 
 const SETTLE = 1000; // ms without changes before the display saves them, as that makes it pause
-const NUMERIC = new Set(["speed", "points", "brightness", "rotation", "liquid_level", "stickman_objects", "maze_size", "maze_holes", "room_tree", "iridescent_detail", "iridescent_flow"]);
+const NUMERIC = new Set(["speed", "points", "brightness", "rotation", "liquid_level", "stickman_objects", "maze_size", "maze_holes", "room_tree", "iridescent_detail", "iridescent_flow", "world_pace"]);
 
 const form = document.getElementById("form");
 const statusLine = document.getElementById("status");
 const preview = document.getElementById("preview");
 const watching = document.getElementById("watching");
+const wireless = document.getElementById("wireless");
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 let settings;
-let changed = 0, fileSaved = true, saved = false, tooLong = null, tooOld = false, finishing = false;
+let changed = 0, fileSaved = true, saved = false, tooLong = null, finishing = false;
 let screenChosen = false; // whether a screen was chosen here that the display has not been told about
+const tooOld = new Set(); // the screens that the display's firmware does not have
 let display = null, sent = {}, previewed = 0;
+let previewAt = -Infinity, previewOf = ""; // when the last preview came, and of which screen
+let pairing = false; // whether the display shows a code that has to be typed
+let usbFails = false; // whether it is plugged in, but cannot be used that way
 
 // ---- The form
 
@@ -70,16 +76,18 @@ form.addEventListener("submit", (e) => e.preventDefault());
 
 // What keeps the display from showing the settings.
 const problem = () => (settings.screen === "marquee" ? tooLong
-  : settings.screen === "iridescent" && tooOld ? "the display needs its new firmware for this" : null);
+  : tooOld.has(settings.screen) ? "the display needs its new firmware for this" : null);
 
 function report(trouble) {
-  const [message, bad] = trouble ? [`Cannot use the display: ${trouble}`, true]
-    : !display ? ["Plug in the display to update it", false]
+  const [message, bad] = pairing ? ["Type the code that the display shows", false]
+    : trouble ? [`Cannot use the display: ${trouble}`, true]
+    : !display ? [wireless.checked ? "Looking for the display, plugged in or near" : "Plug in the display to update it", false]
     : problem() ? [`Not shown: ${problem()}`, true]
-    : saved ? ["Saved on the display, safe to unplug", false]
-    : ["Saving, keep it plugged in…", false];
+    : saved ? [display.wireless ? "Saved on the display, over Bluetooth" : "Saved on the display, safe to unplug", false]
+    : [display.wireless ? "Saving over Bluetooth…" : "Saving, keep it plugged in…", false];
   if (statusLine.textContent !== message) statusLine.textContent = message;
   statusLine.classList.toggle("bad", bad);
+  decorateTricks();
 }
 
 // ---- The display
@@ -96,16 +104,14 @@ async function send(kind, method, ...args) {
       if (!(e instanceof TooLong)) throw e;
       tooLong = e.message;
     }
-  } else if (method === "iridescent") {
+  } else {
     try {
-      await display.iridescent(...args);
-      tooOld = false;
+      await display[method](...args);
+      tooOld.delete(kind);
     } catch (e) {
       if (!(e instanceof TooOld)) throw e;
-      tooOld = true;
+      tooOld.add(kind);
     }
-  } else {
-    await display[method](...args);
   }
   sent[kind] = call;
 }
@@ -132,6 +138,7 @@ async function configure() {
   await send("maze", "maze", s.maze_color, s.maze_size, s.maze_holes);
   await send("room", "room", s.room_color, s.room_tree);
   await send("iridescent", "iridescent", PALETTES[s.palette], s.iridescent_detail, s.iridescent_flow);
+  await send("world", "world", s.world_pace);
   const { text, points, color, background, rotation } = s;
   await send("marquee", "marquee", { text, points, color, background, rotation });
   if (problem()) return;
@@ -146,8 +153,118 @@ async function configure() {
   }
 }
 
+// ---- The stick figure's tricks
+
+const tricks = [...document.querySelectorAll("[data-trick]")];
+let trick = null; // the button that was pressed last, until the display knows
+
+function decorateTricks() {
+  const old = tooOld.has("trick");
+  document.getElementById("trickless").hidden = !old;
+  for (const button of tricks) {
+    button.disabled = !display || old || (settings.stickman_objects === 0 && "objects" in button.dataset);
+    button.classList.toggle("asked", button === trick);
+  }
+}
+
+for (const button of tricks)
+  button.addEventListener("click", () => {
+    trick = button;
+    decorateTricks();
+  });
+
+async function askTrick() {
+  if (settings.screen !== "stickman") trick = null;
+  if (!trick || sent.screen !== JSON.stringify(["show", ["stickman"]])) return;
+  const button = trick;
+  try {
+    await display.trick(button.dataset.trick);
+  } catch (e) {
+    if (!(e instanceof TooOld)) throw e;
+    tooOld.add("trick");
+  }
+  if (trick === button) trick = null;
+}
+
+// ---- The world's chronicle
+
+const AGES = ["stone", "bronze", "iron", "sails", "printing", "steam", "lightning", "the sky"]; // as in firmware/src/world.h
+const readEvery = () => (display.wireless ? 15000 : 3000); // ms, as it takes a while over Bluetooth
+const chronicle = document.getElementById("chronicle"), smaller = document.getElementById("smaller"), renew = document.getElementById("renew");
+let chronicleRead = 0, chronicleShown = "", renewing = false;
+let seen = null; // the year when it was last looked at, before now
+
+function remember(year) {
+  try {
+    const before = Number(localStorage.getItem("worldYear"));
+    seen = seen === null ? before : seen;
+    if (year < before || year < seen) seen = 0; // another world
+    localStorage.setItem("worldYear", year);
+  } catch {
+    seen = 0;
+  }
+}
+
+async function showChronicle() {
+  if (renewing) {
+    await display.newWorld(settings.world_pace);
+    renewing = false;
+    chronicleRead = performance.now() - readEvery() + 1000; // it takes a moment to begin
+    return;
+  }
+  if (settings.screen !== "world" || tooOld.has("world") || performance.now() - chronicleRead < readEvery()) return;
+  chronicleRead = performance.now();
+  const { year, people, nations, age, largest, events } = await display.chronicle(smaller.checked);
+  remember(year);
+  document.getElementById("worldnow").textContent = `Year ${year}. ` + (nations
+    ? `${people.toLocaleString("en")} people in ${nations} ${nations === 1 ? "nation" : "nations"}. Largest: the ${largest}, in the age of ${AGES[age]}.`
+    : "No one lives here.");
+  const shown = JSON.stringify([events.length, events.at(-1), events[0], seen, smaller.checked]);
+  if (shown === chronicleShown) return;
+  chronicleShown = shown;
+  const items = events.reverse().map((e) => {
+    const item = document.createElement("li"), when = document.createElement("span");
+    when.textContent = e.year;
+    item.append(when, e.text);
+    item.classList.toggle("great", e.weight === 5);
+    return item;
+  });
+  const old = seen ? events.findIndex((e) => e.year <= seen) : -1;
+  if (old > 0) {
+    const line = document.createElement("li");
+    line.className = "seen";
+    line.textContent = `You last looked in year ${seen}`;
+    items.splice(old, 0, line);
+  }
+  chronicle.replaceChildren(...items);
+}
+
+smaller.addEventListener("change", (e) => {
+  e.stopPropagation(); // not a setting
+  chronicleRead = 0;
+});
+smaller.addEventListener("input", (e) => e.stopPropagation());
+
+// A world cannot be brought back, so it takes two clicks.
+let asking = 0;
+function ask(on) {
+  clearTimeout(asking);
+  asking = on ? setTimeout(ask, 5000, false) : 0;
+  renew.textContent = on ? "Click again to end this world" : "Begin a new world";
+  renew.classList.toggle("sure", on);
+}
+renew.addEventListener("click", () => {
+  if (asking) renewing = true;
+  ask(!asking);
+});
+
+// ms, over Bluetooth, where one takes a second or two. Meanwhile the room, which has no time to spare, misses some frames.
+const previewEvery = () => (settings.screen === "room" ? 15000 : 2000);
+
 async function showPreview() {
-  const { screen, rotation } = settings;
+  // What is being changed goes first.
+  const now = performance.now(), { screen, rotation } = settings;
+  if (display.wireless && (now < changed + 500 || (screen === previewOf && now < previewAt + previewEvery()))) return;
   const angle = screen === "marquee" ? rotation : 0;
   const image = await createImageBitmap(await display.snapshot());
   const wide = angle % 180 === 90;
@@ -158,10 +275,47 @@ async function showPreview() {
   context.rotate(angle * Math.PI / 180); // the display is held turned the other way
   context.drawImage(image, -43, -80);
   previewed++;
+  previewAt = performance.now();
+  previewOf = screen;
 }
 
 function clearPreview() {
   preview.getContext("2d").clearRect(0, 0, preview.width, preview.height);
+  previewOf = ""; // so that the next one comes at once
+}
+
+// USB goes first, as it is faster.
+async function connect() {
+  let failure = null, found = null;
+  try {
+    found = await Display.find();
+  } catch (e) {
+    failure = e;
+  }
+  usbFails = failure !== null;
+  if (found || !wireless.checked || finishing) {
+    if (failure) throw failure;
+    return found;
+  }
+  try {
+    return await Display.findNear(() => {
+      pairing = true;
+      report();
+    });
+  } catch (e) {
+    throw failure ?? e;
+  } finally {
+    pairing = false;
+  }
+}
+
+// Whether to go on without Bluetooth, as it was switched off or the display is plugged in now.
+async function outgrown() {
+  if (!display.wireless) return false;
+  if (!wireless.checked) return true;
+  const pluggedIn = await Display.pluggedIn().catch(() => false);
+  if (!pluggedIn) usbFails = false;
+  return pluggedIn && !usbFails;
 }
 
 async function run() {
@@ -170,31 +324,40 @@ async function run() {
     if (finishing && (saved || problem() || tries++ === 5)) break;
     try {
       if (!display) {
-        display = await Display.find();
+        display = await connect();
         if (display) {
           sent = {};
+          tooOld.delete("trick"); // it may be another one, or have been updated
           saved = false;
-          window.app.connected();
+          if (!display.wireless) window.app.connected();
         } else if (finishing) {
           break;
         }
       }
       if (display) {
         await configure();
+        if (!finishing) await askTrick();
+        if (!finishing) await showChronicle();
         if (!finishing) await showPreview();
+        if (saved && !finishing && await outgrown()) {
+          await display.close();
+          display = null;
+          clearPreview();
+        }
       }
       if (!fileSaved && (finishing || performance.now() - changed > SETTLE)) await saveFile();
       report();
     } catch (e) {
       const lost = display;
       display = null;
+      trick = null;
       saved = false;
       clearPreview();
       await lost?.close();
       report(e.message === "it was unplugged" ? null : e.message);
     }
     if (finishing) continue;
-    await sleep(display ? 30 : 700);
+    await sleep(!display ? 700 : display.wireless ? 150 : 30);
   }
   if (!fileSaved) await saveFile();
   await display?.close();
@@ -225,6 +388,12 @@ decorate();
 watching.checked = await window.app.watching();
 watching.addEventListener("change", async () => {
   watching.checked = await window.app.watching(watching.checked);
+});
+wireless.checked = await window.app.wireless();
+wireless.addEventListener("change", async () => {
+  if (!wireless.checked) forgetBluetooth();
+  wireless.checked = await window.app.wireless(wireless.checked);
+  report();
 });
 
 let running = null;

@@ -62,12 +62,32 @@
   .swatches span { height: 44px; padding: 0; }
   .swatches input:checked + span { border-color: var(--panel); outline: 3px solid var(--accent); }
   .swatches input:focus-visible + span { outline-width: 5px; }
+  .told { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .told h2 { font: inherit; font-weight: 550; margin: 0; }
+  .told label { font-weight: 400; color: var(--quiet); }
+  .told input { accent-color: var(--accent); }
+  #chronicle { list-style: none; margin: 10px 0 0; padding: 4px 12px; height: 240px; overflow-y: auto; background: var(--page); border: 1px solid var(--line); border-radius: 8px; }
+  #chronicle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #chronicle li { display: grid; grid-template-columns: 56px 1fr; padding: 4px 0; }
+  #chronicle li span { color: var(--quiet); font-variant-numeric: tabular-nums; }
+  #chronicle .great { font-weight: 600; }
+  #chronicle .great span { font-weight: 400; }
+  #chronicle .seen { display: block; margin: 4px 0; border-top: 1px solid var(--accent); color: var(--accent); font-size: 13px; }
+  .plain { padding: 11px; font: inherit; font-weight: 550; color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+  .plain:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .plain:disabled { opacity: .45; cursor: default; }
+  .plain:active:not(:disabled), .plain.asked { border-color: var(--accent); color: var(--accent); }
+  .tricks { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .tricks legend { font-weight: 550; padding: 0; margin-bottom: 6px; }
+  .tricks .plain { padding: 10px 4px; font-weight: 400; }
+  .plain.sure { color: var(--bad); border-color: var(--bad); }
   .range span { display: flex; justify-content: space-between; }
   output { font-weight: 400; color: var(--quiet); font-variant-numeric: tabular-nums; }
   input[type=range] { width: 100%; margin: 10px 0 0; accent-color: var(--accent); }
   .color { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   input[type=color] { width: 64px; height: 36px; padding: 3px; background: var(--page); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
   .watching { display: flex; align-items: center; gap: 8px; margin: 16px 4px 0; font-weight: 400; color: var(--quiet); }
+  .watching + .watching { margin-top: 8px; }
   .watching input { accent-color: var(--accent); margin: 0; }
   @media (max-width: 480px) {
     .grid { grid-template-columns: 1fr; }
@@ -96,6 +116,7 @@
       <label><input type="radio" name="screen" value="maze"><span>Maze</span></label>
       <label><input type="radio" name="screen" value="room"><span>Room</span></label>
       <label><input type="radio" name="screen" value="iridescent"><span>Iridescent</span></label>
+      <label><input type="radio" name="screen" value="world"><span>World</span></label>
     </fieldset>
 
     <div class="grid" data-screen="marquee" hidden>
@@ -123,9 +144,34 @@
     </div>
 
     <div class="grid" data-screen="stickman" hidden>
-      <p class="full note">He wants to stand up straight. Tilt or shake the display to make that harder. Left in peace, he gets on with his life until something hits him.</p>
+      <p class="full note">He wants to stand up straight. Tilt or shake the display to make that harder. Left in peace, he walks, plays and does magic, until something hits him. Mind the dog. For soccer, the dog and a walk, one side of the display has to be level.</p>
       <label class="range"><span>Flying objects <output></output></span><input type="range" name="stickman_objects" min="0" max="8" step="1" value="5" data-unit=""></label>
       <label class="color">Colour <input type="color" name="stickman_color" value="#f4f1e8"></label>
+      <fieldset class="full tricks"><legend>Spells</legend>
+        <button type="button" class="plain" data-trick="fireworks">Fireworks</button>
+        <button type="button" class="plain" data-trick="rainbow">Rainbow</button>
+        <button type="button" class="plain" data-trick="butterflies">Butterflies</button>
+        <button type="button" class="plain" data-trick="nova">Shock wave</button>
+        <button type="button" class="plain" data-trick="glow">Colourful self</button>
+        <button type="button" class="plain" data-trick="hat">Top hat</button>
+        <button type="button" class="plain" data-trick="lift" data-objects>Lift an object</button>
+        <button type="button" class="plain" data-trick="turn" data-objects>Transform one</button>
+        <button type="button" class="plain" data-trick="paint" data-objects>Repaint them</button>
+      </fieldset>
+      <fieldset class="full tricks"><legend>Play</legend>
+        <button type="button" class="plain" data-trick="soccer">Soccer</button>
+        <button type="button" class="plain" data-trick="dog">Call the dog</button>
+        <button type="button" class="plain" data-trick="paddle">Paddle ball</button>
+        <button type="button" class="plain" data-trick="bubbles">Soap bubbles</button>
+        <button type="button" class="plain" data-trick="gum">Gum bubble</button>
+        <button type="button" class="plain" data-trick="walk">Take a walk</button>
+      </fieldset>
+      <fieldset class="full tricks"><legend>Tease him</legend>
+        <button type="button" class="plain" data-trick="throw">Throw something</button>
+        <button type="button" class="plain" data-trick="trip">Trip him</button>
+        <button type="button" class="plain" data-trick="fist">Make him angry</button>
+      </fieldset>
+      <p class="full note" id="trickless" hidden>The display needs its new firmware for these buttons.</p>
     </div>
 
     <div class="grid" data-screen="maze" hidden>
@@ -158,10 +204,29 @@
       <label class="range"><span>Flow <output></output></span><input type="range" name="iridescent_flow" min="0" max="10" step="1" value="4" data-unit=" of 10"></label>
     </div>
 
+    <div class="grid" data-screen="world" hidden>
+      <p class="full note">A small world that makes its own history, also while another screen is showing. Tilt the display to turn its wind, or shake it for an earthquake. While it has no power, time stands still.</p>
+      <label class="full">Pace
+        <select name="world_pace">
+          <option value="0">A year every minute</option>
+          <option value="1" selected>A year every 10 seconds</option>
+          <option value="2">A year every 2 seconds</option>
+          <option value="3">As fast as it can</option>
+        </select>
+      </label>
+      <div class="full">
+        <div class="told"><h2>Chronicle</h2><label><input type="checkbox" id="smaller"> Smaller events too</label></div>
+        <p class="note" id="worldnow">Reading what has happened…</p>
+        <ul id="chronicle" tabindex="0" aria-label="Chronicle, newest first"></ul>
+      </div>
+      <button type="button" class="full plain" id="renew">Begin a new world</button>
+    </div>
+
     <label class="range shared"><span>Brightness <output></output></span><input type="range" name="brightness" min="5" max="100" step="5" value="80" data-unit="%"></label>
   </form>
 
   <label class="watching"><input type="checkbox" id="watching"> Open this app when the display is plugged in</label>
+  <label class="watching"><input type="checkbox" id="wireless"> Use Bluetooth when the display is not plugged in here</label>
 </main>
 
 <script type="module" src="page.js"></script>

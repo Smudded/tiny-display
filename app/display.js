@@ -1,10 +1,17 @@
-// Talks to the display over USB. The protocol is described in firmware/src/main.cpp.
+// Talks to the display over USB or Bluetooth. The protocol is described in firmware/src/main.cpp.
+
+import { bluetoothPort, forgetBluetooth } from "./bluetooth.js";
 
 export const USB_ID = { usbVendorId: 0x303a, usbProductId: 0x1001 }; // Espressif USB serial/JTAG
 export const BLOCK = 64, MAX_MESSAGE = 3_000_000; // as in firmware/src/marquee.h
-const INFO = 0, BACKLIGHT = 3, LIQUID = 4, SNAPSHOT = 5, STICKMAN = 6, MARQUEE = 7, SPEED = 8, SAVE = 9, SHOW = 10, MAZE = 11, ROOM = 12, IRIDESCENT = 13;
+const INFO = 0, BACKLIGHT = 3, LIQUID = 4, SNAPSHOT = 5, STICKMAN = 6, MARQUEE = 7, SPEED = 8, SAVE = 9, SHOW = 10, MAZE = 11, ROOM = 12, IRIDESCENT = 13, WORLD = 14, CHRONICLE = 15, TRICK = 16;
 const KEEP = 1; // passes on what a screen looks like without showing it
-const SCREENS = { liquid: 1, stickman: 2, marquee: 3, maze: 4, room: 5, iridescent: 6 };
+const SCREENS = { liquid: 1, stickman: 2, marquee: 3, maze: 4, room: 5, iridescent: 6, world: 7 };
+// What the stick figure can be asked to do, as in firmware/src/stickman.h
+const TRICKS = {
+  walk: 1, stretch: 2, fist: 3, gum: 4, bubbles: 5, soccer: 6, paddle: 7, dog: 8, throw: 9, trip: 10,
+  lift: 16, turn: 17, paint: 18, hat: 19, fireworks: 20, rainbow: 21, butterflies: 22, nova: 23, glow: 24,
+};
 const NEWLINE = 10;
 
 const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
@@ -29,12 +36,39 @@ export class Display {
   #arrived = () => {};
   #failure = null;
 
-  // Connect to the first display that answers. Returns null if none is plugged in.
-  static async find() {
-    const ports = (await navigator.serial.getPorts()).filter((p) => {
+  wireless = false;
+
+  static async #ports() {
+    return (await navigator.serial.getPorts()).filter((p) => {
       const { usbVendorId, usbProductId } = p.getInfo();
       return usbVendorId === USB_ID.usbVendorId && usbProductId === USB_ID.usbProductId;
     });
+  }
+
+  static pluggedIn = async () => (await Display.#ports()).length > 0;
+
+  // Connect over Bluetooth. Returns null if there is no display near.
+  static async findNear(onPairing) {
+    for (let again = true; ; again = false) {
+      const port = await bluetoothPort(onPairing);
+      if (!port) return null;
+      const display = new Display();
+      display.wireless = true;
+      try {
+        await display.#open(port, { onPairing: () => { again = false; onPairing(); } });
+        return display;
+      } catch (e) {
+        await display.close();
+        await port.close().catch(() => {});
+        forgetBluetooth();
+        if (!again) throw e; // or else it may only have been restarted or away, so look for it once more
+      }
+    }
+  }
+
+  // Connect to the first display that answers. Returns null if none is plugged in.
+  static async find() {
+    const ports = await Display.#ports();
     let failure;
     for (const port of ports) {
       const display = new Display();
@@ -50,11 +84,11 @@ export class Display {
     return null;
   }
 
-  async #open(port) {
+  async #open(port, options = { baudRate: 115200, bufferSize: 65536 }) {
     try {
-      await port.open({ baudRate: 115200, bufferSize: 65536 });
-    } catch {
-      throw new Error("it is in use by another program");
+      await port.open(options);
+    } catch (e) {
+      throw new Error(this.wireless ? `Bluetooth did not connect (${e.message})` : "it is in use by another program");
     }
     this.#port = port;
     this.#reader = port.readable.getReader();
@@ -63,7 +97,7 @@ export class Display {
     // The board may be starting up, so keep asking and ignore what it says meanwhile.
     for (let attempt = 0; ; attempt++) {
       try {
-        await this.info(500);
+        await this.info(this.wireless ? 2000 : 500);
         return;
       } catch (e) {
         if (this.#failure || attempt === 9) throw new Error("it does not answer; is this the right device?");
@@ -83,7 +117,7 @@ export class Display {
         this.#arrived();
       }
     } catch { /* unplugged */ }
-    this.#failure = new Error("it was unplugged");
+    this.#failure ??= new Error("it was unplugged");
     this.#arrived();
   }
 
@@ -113,7 +147,8 @@ export class Display {
     view.setUint32(14, payload.length, true);
     view.setUint32(18, crc32(payload), true);
     packet.set(payload, 22);
-    const deadline = performance.now() + timeout + payload.length / 100;
+    if (this.wireless) timeout += 4000;
+    const deadline = performance.now() + timeout + payload.length / (this.wireless ? 2 : 100);
     // A write waits forever if the board does not listen, so do not wait for it alone.
     this.#writer.write(packet).catch(() => {});
     for (;;) {
@@ -130,11 +165,28 @@ export class Display {
   brightness(percent) { return this.#command(BACKLIGHT, { arg: Math.round(percent * 2.55) }); }
   liquid(color, level) { return this.#command(LIQUID, { arg: KEEP, payload: Uint8Array.of(...rgb(color), level) }); }
   stickman(color, objects) { return this.#command(STICKMAN, { arg: KEEP, payload: Uint8Array.of(...rgb(color), objects) }); }
+  trick(name) { return this.#command(TRICK, { arg: TRICKS[name] }); }
   maze(color, size, holes) { return this.#command(MAZE, { arg: KEEP, payload: Uint8Array.of(...rgb(color), size, holes) }); }
   room(wallpaper, tree) { return this.#command(ROOM, { arg: KEEP, payload: Uint8Array.of(...rgb(wallpaper), tree) }); }
   iridescent(colors, detail, flow) {
     return this.#command(IRIDESCENT, { arg: KEEP, payload: Uint8Array.of(...colors.flatMap(rgb), detail, flow) });
   }
+  // pace: 0 is a year a minute, 3 is as fast as it can.
+  world(pace) { return this.#command(WORLD, { arg: KEEP, payload: Uint8Array.of(pace, 0) }); }
+  newWorld(pace) { return this.#command(WORLD, { arg: KEEP, payload: Uint8Array.of(pace, 1) }); }
+
+  // How the world is doing, and what has happened there, oldest first.
+  async chronicle(all) {
+    const size = Number(await this.#command(CHRONICLE, { arg: all ? 1 : 0 }));
+    const data = await this.#take((r) => (r.length >= size ? size : 0), performance.now() + (this.wireless ? 15000 : 2000));
+    const [now, ...events] = new TextDecoder().decode(data).trimEnd().split("\n").map((line) => line.split("\t"));
+    const [year, people, nations, age] = now.map(Number);
+    return {
+      year, people: people * 100, nations, age, largest: now[4],
+      events: events.map(([when, weight, text]) => ({ year: Number(when), weight: Number(weight), text })),
+    };
+  }
+
   speed(pixelsPerSecond) { return this.#command(SPEED, { payload: Uint8Array.of(pixelsPerSecond & 255, pixelsPerSecond >> 8) }); }
   marquee(message) { return this.#command(MARQUEE, { arg: KEEP, payload: message }); }
   show(screen) { return this.#command(SHOW, { arg: SCREENS[screen] }); }
@@ -151,7 +203,7 @@ export class Display {
   // What the display is drawing right now, at half size, the way its screen is built (portrait).
   async snapshot() {
     const size = Number(await this.#command(SNAPSHOT));
-    const data = await this.#take((r) => (r.length >= size ? size : 0), performance.now() + 2000);
+    const data = await this.#take((r) => (r.length >= size ? size : 0), performance.now() + (this.wireless ? 15000 : 2000));
     const image = new ImageData(86, 160), p = image.data;
     for (let i = 0; i < size / 2; i++) {
       const v = data[2 * i] << 8 | data[2 * i + 1];

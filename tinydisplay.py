@@ -26,7 +26,10 @@ from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps, ImageSequence
 from serial.tools import list_ports
 
 WIDTH, HEIGHT = 172, 320
-INFO, RAW, ZLIB, BACKLIGHT, LIQUID, SNAPSHOT, STICKMAN, MARQUEE, SPEED, SAVE, SHOW, MAZE, ROOM, IRIDESCENT = range(14)
+INFO, RAW, ZLIB, BACKLIGHT, LIQUID, SNAPSHOT, STICKMAN, MARQUEE, SPEED, SAVE, SHOW, MAZE, ROOM, IRIDESCENT, WORLD, CHRONICLE, TRICK = range(17)
+# What the stick figure can be asked to do, as in firmware/src/stickman.h
+TRICKS = dict(walk=1, stretch=2, fist=3, gum=4, bubbles=5, soccer=6, paddle=7, dog=8, throw=9, trip=10, lift=16, turn=17, paint=18,
+              hat=19, fireworks=20, rainbow=21, butterflies=22, nova=23, glow=24)
 BLOCK, MAX_MESSAGE = 64, 3_000_000  # as in marquee.h
 USB_ID = (0x303A, 0x1001)  # Espressif USB serial/JTAG
 
@@ -130,6 +133,10 @@ class TinyDisplay:
         self._last = None
         self._command(STICKMAN, payload=bytes((*ImageColor.getrgb(color)[:3], objects)))
 
+    def trick(self, name):
+        """Have the stick figure do one of TRICKS, as soon as he can."""
+        self._command(TRICK, arg=TRICKS[name])
+
     def maze(self, color="#3d8bff", size=2, holes=4):
         """Switch to the board's marble maze; size is 1 to 5, holes 0 to 12, and color is the marble's."""
         self._last = None
@@ -147,6 +154,22 @@ class TinyDisplay:
         self._last = None
         stops = [v for c in colors for v in ImageColor.getrgb(c)[:3]]
         self._command(IRIDESCENT, payload=bytes((*stops, detail, flow)))
+
+    def world(self, pace=1, new=False):
+        """Switch to the board's world, which goes on by itself; pace is 0 (a year a minute) to 3 (as fast as it can).
+
+        new ends the one there is and begins another."""
+        self._last = None
+        self._command(WORLD, payload=bytes((pace, new)))
+
+    def chronicle(self, smaller=False):
+        """What has happened in the world, as (year, how much it matters from 1 to 5, text), oldest first."""
+        size = int(self._command(CHRONICLE, arg=int(smaller)))
+        data = self._serial.read(size)
+        if len(data) != size:
+            raise DisplayError("incomplete chronicle")
+        lines = [line.split("\t") for line in data.decode("ascii", "replace").splitlines()[1:]]
+        return [(int(year), int(weight), text) for year, weight, text in lines]
 
     def marquee(self, strip):
         """Scroll an image across the display forever, which the board does by itself.
@@ -315,7 +338,7 @@ def main():
     p = sub.add_parser("image", help="show an image or animated GIF")
     p.add_argument("path")
     p.add_argument("--once", action="store_true", help="play a GIF once instead of looping")
-    p = sub.add_parser("marquee", help="scroll text; this and the next five are remembered without a computer")
+    p = sub.add_parser("marquee", help="scroll text; this and the next six are remembered without a computer")
     p.add_argument("text")
     p.add_argument("--color", default="#ffb000")
     p.add_argument("--background", default="#000000")
@@ -327,6 +350,8 @@ def main():
     p = sub.add_parser("stickman", help="show a stick figure trying to stand up straight")
     p.add_argument("--color", default="#f4f1e8")
     p.add_argument("--objects", type=int, default=5, choices=range(0, 9), metavar="0-8")
+    p = sub.add_parser("trick", help="have the stick figure do something now, while he is showing")
+    p.add_argument("name", choices=TRICKS)
     p = sub.add_parser("maze", help="play a marble maze by tilting the display")
     p.add_argument("--color", default="#3d8bff")
     p.add_argument("--size", type=int, default=2, choices=range(1, 6), metavar="1-5")
@@ -339,6 +364,12 @@ def main():
                    help="one of: " + ", ".join(palettes()))
     p.add_argument("--detail", type=int, default=3, choices=range(1, 6), metavar="1-5")
     p.add_argument("--flow", type=int, default=4, choices=range(0, 11), metavar="0-10")
+    p = sub.add_parser("world", help="show a small world that makes its own history")
+    p.add_argument("--pace", type=int, default=1, choices=range(0, 4), metavar="0-3",
+                   help="a year every minute (0), 10 seconds (1) or 2 seconds (2), or as fast as it can (3)")
+    p.add_argument("--new", action="store_true", help="end the world there is, for good, and begin another")
+    p = sub.add_parser("chronicle", help="tell what has happened in that world")
+    p.add_argument("--smaller", action="store_true", help="smaller events too")
     p = sub.add_parser("brightness", help="set the backlight, 0-100")
     p.add_argument("percent", type=int)
     args = parser.parse_args()
@@ -361,12 +392,19 @@ def main():
                 d.liquid(args.color, args.level)
             elif args.command == "stickman":
                 d.stickman(args.color, args.objects)
+            elif args.command == "trick":
+                d.trick(args.name)
             elif args.command == "maze":
                 d.maze(args.color, args.size, args.holes)
             elif args.command == "room":
                 d.room(args.color, args.tree)
             elif args.command == "iridescent":
                 d.iridescent(palettes()[args.palette], args.detail, args.flow)
+            elif args.command == "world":
+                d.world(args.pace, args.new)
+            elif args.command == "chronicle":
+                for year, _, text in d.chronicle(args.smaller):
+                    print(f"{year:6}  {text}")
             elif args.command == "brightness":
                 d.brightness(args.percent)
             elif args.command == "bench":
@@ -375,7 +413,7 @@ def main():
                 while True:
                     d.show(clock_image(d.size))
                     time.sleep(1 - time.time() % 1)
-            if args.command in ("marquee", "liquid", "stickman", "maze", "room", "iridescent", "brightness"):
+            if args.command in ("marquee", "liquid", "stickman", "maze", "room", "iridescent", "world", "brightness"):
                 d.save()
     except KeyboardInterrupt:
         pass

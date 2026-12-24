@@ -44,6 +44,7 @@ function openWindow() {
     backgroundColor: "#161918",
     webPreferences: { preload: path.join(__dirname, "preload.js"), backgroundThrottling: false },
   });
+  window.webContents.on("select-bluetooth-device", chooseFrom);
   window.loadFile("index.html");
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (e) => e.preventDefault());
@@ -64,6 +65,43 @@ function openWindow() {
     if (quitting || !watching()) app.quit();
     else app.dock?.hide();
   });
+}
+
+// ---- Bluetooth. The page looks for a display, and this picks it from those that are near.
+
+const LISTEN = 5000; // ms
+
+function setWireless(on) {
+  const { bluetooth, ...rest } = load("app.json", {});
+  // Switching it off and on again also makes it take another display.
+  store("app.json", { ...rest, bluetooth: on ? { ...bluetooth, on } : { on } });
+}
+
+let pick = null; // answers the page's current search
+
+function chooseFrom(event, devices, answer) {
+  event.preventDefault();
+  pick = answer;
+  const { bluetooth = {} } = load("app.json", {});
+  const device = bluetooth.display ? devices.find((d) => d.deviceId === bluetooth.display) : devices[0];
+  if (!device) return; // this is called again when there are more
+  if (!bluetooth.display) store("app.json", { ...load("app.json", {}), bluetooth: { ...bluetooth, display: device.deviceId } });
+  pick = null;
+  answer(device.deviceId);
+}
+
+async function chooseBluetooth(page) {
+  const enough = setTimeout(() => {
+    pick?.("");
+    pick = null;
+  }, LISTEN);
+  try {
+    // The page may only look as if the user had clicked on something, which is what true means.
+    await page.executeJavaScript("chooseBluetooth()", true);
+  } finally {
+    clearTimeout(enough);
+    pick = null;
+  }
 }
 
 // ---- Opening by itself when the display is plugged in
@@ -149,6 +187,11 @@ if (!app.requestSingleInstanceLock()) {
     if (typeof on === "boolean") setWatching(on);
     return watching();
   });
+  ipcMain.handle("wireless", (_, on) => {
+    if (typeof on === "boolean") setWireless(on);
+    return load("app.json", {}).bluetooth?.on === true;
+  });
+  ipcMain.handle("chooseBluetooth", ({ sender }) => chooseBluetooth(sender));
   ipcMain.handle("connected", async () => {
     const displays = await findDisplays();
     const { displays: known = [], ...rest } = load("app.json", {});
@@ -158,7 +201,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(() => {
-    // The page may use serial ports, and nothing else.
+    // The page may use serial ports and, through chooseFrom(), Bluetooth, but nothing else.
     session.defaultSession.setPermissionCheckHandler((_, permission) => permission === "serial");
     session.defaultSession.setPermissionRequestHandler((_, permission, allow) => allow(false));
     session.defaultSession.setDevicePermissionHandler(({ deviceType }) => deviceType === "serial");

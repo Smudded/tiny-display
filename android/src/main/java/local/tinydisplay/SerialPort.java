@@ -17,13 +17,12 @@ import java.util.function.Consumer;
  * The USB serial port of a display. Android has no driver for these that apps can use, so this
  * moves the bytes itself. It leaves the control lines alone, as they can restart the board.
  */
-final class SerialPort {
+final class SerialPort implements Port {
   static final int VENDOR = 0x303a, PRODUCT = 0x1001; // Espressif USB serial/JTAG
   private static final int CHUNK = 16384;
   private static final int LOOK_EVERY = 100; // ms between checks whether to close
 
-  /** Done when nothing uses the display any more, because of close() or because it is gone. */
-  final CompletableFuture<Void> closed = new CompletableFuture<>();
+  private final CompletableFuture<Void> closed = new CompletableFuture<>();
 
   private final UsbDeviceConnection connection;
   private final UsbInterface data;
@@ -69,15 +68,21 @@ final class SerialPort {
     throw new IOException("it has no serial port");
   }
 
-  /** Call this again only after written. */
-  void write(byte[] bytes, Runnable written) {
+  @Override
+  public void write(byte[] bytes, Runnable written) {
     this.written = written;
     outgoing = ByteBuffer.wrap(bytes);
     sendNext();
   }
 
-  void close() {
+  @Override
+  public void close() {
     closing = true;
+  }
+
+  @Override
+  public CompletableFuture<Void> closed() {
+    return closed;
   }
 
   // Not while the port is being released, as a request cannot be used after that.

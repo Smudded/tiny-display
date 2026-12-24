@@ -1,5 +1,6 @@
 package local.tinydisplay;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.PendingIntent;
@@ -46,7 +47,8 @@ public class MainActivity extends Activity {
   private UsbManager usb;
   private WebView web;
   private JavaScriptReplyProxy page;
-  private SerialPort port;
+  private Port port;
+  private JSONObject permitting; // the reply that waits for the user to allow Bluetooth
   private boolean inFront, wasStopped;
 
   // ---- The window
@@ -74,6 +76,7 @@ public class MainActivity extends Activity {
     web = new WebView(this);
     web.setBackgroundColor(getColor(R.color.page));
     web.getSettings().setJavaScriptEnabled(true);
+    web.getSettings().setDomStorageEnabled(true);  // remembers when the world was last looked at
     WebViewAssetLoader files = new WebViewAssetLoader.Builder()
         .addPathHandler("/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
     web.setWebViewClient(new WebViewClient() {
@@ -164,6 +167,14 @@ public class MainActivity extends Activity {
           }
           case "ports" -> reply.put("value", ports());
           case "open" -> open(request.getString("value"));
+          case "wireless" -> {
+            if (request.has("value") && setWireless(request.getBoolean("value"), reply)) return;
+            reply.put("value", wireless());
+          }
+          case "openNear" -> {
+            openNear(reply);
+            return;
+          }
           case "write" -> {
             if (port == null) throw new IOException("it is closed");
             byte[] bytes = Base64.decode(request.getString("value"), Base64.DEFAULT);
@@ -173,7 +184,7 @@ public class MainActivity extends Activity {
           case "close" -> {
             if (port == null) break;
             port.close();
-            port.closed.thenRunAsync(() -> tell(reply), getMainExecutor());
+            port.closed().thenRunAsync(() -> tell(reply), getMainExecutor());
             return;
           }
           default -> throw new IOException("unknown call");
@@ -252,14 +263,91 @@ public class MainActivity extends Activity {
   private void open(String name) throws IOException {
     UsbDevice device = usb.getDeviceList().get(name);
     if (device == null) throw new IOException("it was unplugged");
-    SerialPort opened = new SerialPort(usb, device, (bytes) -> {
-      String value = Base64.encodeToString(bytes, Base64.NO_WRAP);
-      getMainExecutor().execute(() -> tellEvent("received", value));
-    });
+    use(new SerialPort(usb, device, this::received));
+  }
+
+  private void received(byte[] bytes) {
+    String value = Base64.encodeToString(bytes, Base64.NO_WRAP);
+    getMainExecutor().execute(() -> tellEvent("received", value));
+  }
+
+  private void use(Port opened) {
     port = opened;
-    opened.closed.thenRunAsync(() -> {
+    opened.closed().thenRunAsync(() -> {
       if (port == opened) port = null;
       tellEvent("closed", "");
     }, getMainExecutor());
+  }
+
+  // ---- The display over Bluetooth
+
+  private static String[] bluetoothPermissions() {
+    if (Build.VERSION.SDK_INT >= 31)
+      return new String[] {Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT};
+    // Before Android 12, looking for Bluetooth devices counts as finding out where the user is.
+    return new String[] {Manifest.permission.ACCESS_FINE_LOCATION};
+  }
+
+  private boolean mayUseBluetooth() {
+    for (String permission : bluetoothPermissions())
+      if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) return false;
+    return true;
+  }
+
+  private boolean wireless() {
+    return getPreferences(MODE_PRIVATE).getBoolean("wireless", false) && mayUseBluetooth();
+  }
+
+  /** Returns whether the reply has to wait until the user has answered. */
+  private boolean setWireless(boolean on, JSONObject reply) {
+    // Switching it off and on again also makes it take another display.
+    getPreferences(MODE_PRIVATE).edit().putBoolean("wireless", on).remove("near").apply();
+    if (!on || mayUseBluetooth()) return false;
+    permitting = reply;
+    requestPermissions(bluetoothPermissions(), 0);
+    return true;
+  }
+
+  @Override
+  public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+    JSONObject reply = permitting;
+    permitting = null;
+    if (reply == null) return;
+    try {
+      tell(reply.put("value", wireless()));
+    } catch (JSONException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /** Answers true when it is open, or false if there is no display near. */
+  private void openNear(JSONObject reply) throws IOException {
+    if (!mayUseBluetooth()) throw new IOException("Bluetooth is not allowed");
+    String address = getPreferences(MODE_PRIVATE).getString("near", null);
+    use(new BluetoothPort(this, address, this::received, new BluetoothPort.Listener() {
+      @Override
+      public void pairing() {
+        tellEvent("pairing", "");
+      }
+
+      @Override
+      public void open(String address) {
+        getPreferences(MODE_PRIVATE).edit().putString("near", address).apply();
+        done(true, null);
+      }
+
+      @Override
+      public void failed(String reason) {
+        done(false, reason);
+      }
+
+      private void done(boolean value, String error) {
+        try {
+          tell(error == null ? reply.put("value", value) : reply.put("error", error));
+        } catch (JSONException e) {
+          throw new IllegalStateException(e);
+        }
+      }
+    }));
   }
 }

@@ -2,10 +2,13 @@
 //
 // Shows either pixels sent by the host over USB serial (see tinydisplay.py) or something of its
 // own: a scrolling message, or something that follows the motion sensor, which is a liquid, a stick
-// figure trying to stand up straight, a marble maze, a room behind the glass or an iridescent film. The host can have this setup saved in flash,
-// and the display then comes back with it whenever it gets power, with or without a host. The
-// BOOT button or a quick double twist of the wrist moves on to the next of these screens, and the
-// RESET button to the one before.
+// figure trying to stand up straight, a marble maze, a room behind the glass, an iridescent film or a
+// small world that makes its own history. The host can have this setup saved in flash, and the
+// display then comes back with it whenever it gets power, with or without a host. The BOOT button or
+// a quick double twist of the wrist moves on to the next of these screens, and the RESET button to
+// the one before.
+//
+// The host can also use Bluetooth, see ble.h. The packets are the same.
 //
 // Packet, little-endian:
 //   "TDSP" | cmd u8 | arg u8 | x y w h u16 | payload_len u32 | payload_crc32 u32 | payload
@@ -22,6 +25,7 @@
 #include <new>
 #include <utility>
 
+#include "ble.h"
 #include "imu.h"
 #include "iridescent.h"
 #include "liquid.h"
@@ -31,6 +35,8 @@
 #include "stickman.h"
 #include "store.h"
 #include "twist.h"
+#include "world_scene.h"
+#include "world_store.h"
 
 static constexpr int WIDTH = 172, HEIGHT = 320;
 static constexpr int BOOT_BUTTON = 0;  // low while pressed
@@ -119,23 +125,27 @@ enum Cmd : uint8_t {
   MAZE = 11,      // payload: red, green, blue of the marble, size 1 to 5, number of holes (*)
   ROOM = 12,      // payload: red, green, blue of the wallpaper, 1 for a Christmas tree or 0 (*)
   IRIDESCENT = 13,  // payload: red, green, blue of 6 colours, detail 1 to 5, flow 0 to 10 (*)
+  WORLD = 14,       // payload: pace 0 to 3, see PACES; 1 to begin a new world or 0 (*)
+  CHRONICLE = 15,   // reply line is followed by text, see sendChronicle(); arg: 1 for smaller events too
+  TRICK = 16,       // arg: what the stick figure should do now, see stickman::Trick
 };
 // (*) also shows that screen, unless arg is 1
 
 static Display lcd;
 static uint8_t *rx, *pixels;
 static tinfl_decompressor *unpacker;  // for what the host sends
+static tinfl_decompressor *spareUnpacker;  // for a new message while shared is in use
 static uint8_t *messages[2];  // the marquee's message, and room to receive the next
 static int message = 0;       // which of them is in use
 static size_t messageLen = 0;
 static uint32_t messageCrc = 0;
 static bool messageStored = false;  // whether flash holds the same one
 
-enum class Show : uint8_t { HOST, LIQUID, STICKMAN, MARQUEE, MAZE, ROOM, IRIDESCENT };  // stored in flash
+enum class Show : uint8_t { HOST, LIQUID, STICKMAN, MARQUEE, MAZE, ROOM, IRIDESCENT, WORLD };  // stored in flash
 
 // What simulateTask hands over to be drawn. The pixels are made on the way to the display, except
-// those of the stick figure: that takes too long when everything lies in a heap. Of the room there is
-// only one, see drawRoom().
+// those of the stick figure and the world: that takes too long. Of the room there is only one, see
+// drawRoom().
 struct Frame {
   Show kind;
   union {
@@ -160,47 +170,85 @@ static volatile bool twisted = false, pressed = false;  // ask loop() for the ne
 static uint32_t twists = 0, presses = 0, savePending = 0;
 static bool wasReset = false;  // whether the RESET button is why the board started
 // Timing of what the board draws; the counters start over whenever the host asks for them.
+static volatile uint32_t allFrames, allLate;  // since the start
 static volatile uint32_t frames, lateFrames, slowestUs, frameUs, workUs, countedFrom;
 static volatile uint32_t drawUs;  // workUs and drawUs are the longest it took to prepare and to draw a frame;
                                   // both must stay below one refresh, 16.9 ms
 static Imu imu;
 static twist::Detector detector;
-// Fast memory is scarce, so the liquid and the room use the same. Only simulateTask touches it.
-static constexpr int ROOM_ROWS = room::Canvas::STRIP, ROOM_STRIPS = HEIGHT / ROOM_ROWS;
+// Fast memory is scarce, so all screens use the same. Only simulateTask touches it.
+static constexpr int ROOM_ROWS = room::Canvas::STRIP, ROOM_STRIPS = HEIGHT / ROOM_ROWS, ROOM_BUFFERS = 5;
 struct RoomMemory {
   room::Canvas::Fast fast;
-  alignas(4) uint16_t strips[4][WIDTH * ROOM_ROWS];
+  room::Canvas::Lists lists;
+  alignas(4) uint16_t strips[ROOM_BUFFERS - 4][WIDTH * ROOM_ROWS];  // it uses those of the other screens too
 };
+static constexpr int WORK_ROWS = 32;
 static union Shared {
   liquid::Simulation water;
   RoomMemory room;
+  alignas(4) uint16_t strip[WIDTH * WORK_ROWS];  // for the world
+  alignas(4) uint16_t figure[2][WIDTH * WORK_ROWS];  // for the stick figure, one for each processor
+  tinfl_decompressor unpacker;                   // for the marquee
   Shared() : water() {}
 } shared;
-static_assert(sizeof(RoomMemory) <= sizeof(liquid::Simulation), "the room should not need more than the liquid");
-static bool roomHasIt = false;
+enum class Owner { LIQUID, ROOM, OTHER };  // of what is in there; the others keep nothing
+static Owner owner = Owner::LIQUID;
 static std::atomic<bool> roomWanted, roomCopied;  // ask for a copy of the room in pixels; and it is being made
 static liquid::Palette palette;
 static stickman::Simulation figure;
 static stickman::Painter painter;
-static uint16_t *paintings[2];  // the iridescent film keeps its views there too
+static uint16_t *paintings[2];  // for the stick figure and the world; the iridescent film keeps its views there too
 static_assert(sizeof(iridescent::View) <= FRAME_BYTES, "paintings");
 static iridescent::Film film;
 static marquee::Strip strip;
 static maze::Game labyrinth;
 static room::Room parlour;
 static uint8_t *roomBaked;
-static room::Canvas::Lists *roomLists;
 static room::Canvas::Slow *roomSlow;
 extern const uint8_t ROOM_START[] asm("_binary_src_room_bin_start"), ROOM_END[] asm("_binary_src_room_bin_end");
+
+// The world goes on whichever screen is showing: historyTask works out its years and paints its map,
+// in the time that nothing else needs.
+struct WorldMemory {
+  world::World world;
+  world::World::Scratch scratch;
+  uint16_t map[WIDTH * HEIGHT], next[WIDTH * HEIGHT];  // as it is seen, and to be taken over
+  world::View view;                                    // paints next
+  world::Life life;                                    // that goes with next
+  uint8_t clouds[world::Scene::CLOUD_BYTES];
+  uint8_t letters[WIDTH * world::CAPTION_H];
+  uint8_t sector[world_store::SECTOR];
+};
+static WorldMemory *globe;
+static world::Scene scene;           // only simulateTask touches it
+static SemaphoreHandle_t worldLock;  // held while a year passes
+static constexpr uint32_t PACES[] = {60000, 10000, 2000, 200};  // ms per year
+static std::atomic<bool> nextReady, lettersReady;  // set by historyTask, cleared by simulateTask when it is done with them
+static int lettersHeight;
+static std::atomic<bool> newWorld, quakeWanted, windWanted, rumble;
+static float windToX, windToY;
+static uint32_t worldSaved;  // count of the last save, 0 if there is none
+static volatile uint32_t yearUs, mapUs, eraseUs;  // the longest each took
+
 static Frame buffers[2], *front = &buffers[0], *back = &buffers[1];
+
+static bool overBluetooth = false;  // where the packet that is being answered came from
 
 // The USB FIFO is polled directly. Unread data makes the hardware hold off the
 // host, whereas the interrupt-driven drivers drop bytes when their queue fills.
 static bool readExact(void *dst, size_t len, uint32_t timeoutMs) {
   auto *p = static_cast<uint8_t *>(dst);
   uint32_t last = millis();
+  if (overBluetooth) timeoutMs *= 6;  // it can stall when others use the air
   while (len) {
-    int n = usb_serial_jtag_ll_read_rxfifo(p, len > 64 ? 64 : len);
+    int n;
+    if (overBluetooth) {
+      n = ble::read(p, len);
+      if (!n) delay(1);
+    } else {
+      n = usb_serial_jtag_ll_read_rxfifo(p, len > 64 ? 64 : len);
+    }
     if (n > 0) {
       p += n;
       len -= n;
@@ -214,6 +262,10 @@ static bool readExact(void *dst, size_t len, uint32_t timeoutMs) {
 
 static void send(const void *data, size_t len) {
   auto *p = static_cast<const uint8_t *>(data);
+  if (overBluetooth) {
+    ble::gently = show == Show::ROOM && len > 1000 ? 30 : 0;
+    return ble::send(p, len);
+  }
   uint32_t last = millis();
   while (millis() - last < 200) {  // give up if nobody is listening
     if (!usb_serial_jtag_ll_txfifo_writable()) continue;
@@ -227,7 +279,7 @@ static void send(const void *data, size_t len) {
 }
 
 static void reply(const char *fmt, ...) {
-  char buf[300];
+  char buf[520];
   va_list ap;
   va_start(ap, fmt);
   int len = vsnprintf(buf, sizeof buf, fmt, ap);
@@ -236,16 +288,26 @@ static void reply(const char *fmt, ...) {
 }
 
 // Slide a 4-byte window until it holds the magic, so any garbage is skipped.
-static bool findMagic(char *magic) {
+static bool findMagic() {
+  static char windows[2][4];
+  if (ble::changed()) memset(windows[1], 0, 4);
   uint8_t c;
-  if (!usb_serial_jtag_ll_rxfifo_data_available()) {
+  if (usb_serial_jtag_ll_rxfifo_data_available()) {
+    overBluetooth = false;
+    usb_serial_jtag_ll_read_rxfifo(&c, 1);
+  } else if (ble::available()) {
+    overBluetooth = true;
+    ble::read(&c, 1);
+  } else {
     delay(1);
     return false;
   }
-  usb_serial_jtag_ll_read_rxfifo(&c, 1);
+  char *const magic = windows[overBluetooth];
   memmove(magic, magic + 1, 3);
   magic[3] = c;
-  return memcmp(magic, "TDSP", 4) == 0;
+  if (memcmp(magic, "TDSP", 4)) return false;
+  memset(magic, 0, 4);
+  return true;
 }
 
 static tinfl_status inflate(tinfl_decompressor &state, const uint8_t *in, size_t inLen, uint8_t *out, size_t &outLen) {
@@ -255,7 +317,8 @@ static tinfl_status inflate(tinfl_decompressor &state, const uint8_t *in, size_t
 }
 
 bool marquee::unpack(const uint8_t *in, size_t inLen, uint8_t *out, size_t outLen) {
-  static tinfl_decompressor state;  // only simulateTask gets here, and setup() before it exists
+  // Only simulateTask gets here, and setup() before it exists.
+  tinfl_decompressor &state = owner == Owner::OTHER ? shared.unpacker : *spareUnpacker;
   size_t got = outLen;
   return inflate(state, in, inLen, out, got) == TINFL_STATUS_DONE && got == outLen;
 }
@@ -301,12 +364,13 @@ static void applyConfig() {
   labyrinth.setLayout(m[3], m[4]);
   parlour.set(r[0], r[1], r[2], r[3]);
   film.set(i, i[18], i[19]);
+  if (config.world[0] > 3) config.world[0] = 1;
   xSemaphoreGive(lock);
 }
 
 // Returns false if there is nothing to show there.
 static bool showScreen(Show screen) {
-  if (screen == Show::HOST || screen > Show::IRIDESCENT || (screen == Show::MARQUEE && !messageLen)) return false;
+  if (screen == Show::HOST || screen > Show::WORLD || (screen == Show::MARQUEE && !messageLen)) return false;
   config.show = (uint8_t)screen;
   show = screen;
   return true;
@@ -314,7 +378,7 @@ static bool showScreen(Show screen) {
 
 // by: 1 for the next screen, -1 for the one before.
 static void changeScreen(int by) {
-  static const Show ORDER[] = {Show::MARQUEE, Show::LIQUID, Show::STICKMAN, Show::MAZE, Show::ROOM, Show::IRIDESCENT};
+  static const Show ORDER[] = {Show::MARQUEE, Show::LIQUID, Show::STICKMAN, Show::MAZE, Show::ROOM, Show::IRIDESCENT, Show::WORLD};
   constexpr int COUNT = sizeof ORDER / sizeof *ORDER;
   int at = 0;
   while (ORDER[at] != (Show)config.show) at++;
@@ -374,6 +438,7 @@ static void restore() {
   memcpy(config.room, room, 4);
   memcpy(config.iridescent, iridescent, 20);
   config.speed = 90;
+  config.world[0] = 1, config.world[1] = 0;
   isStored = store::load(config);
   stored = config;
   messageLen = store::loadMessage(messages[message], marquee::MAX_BYTES);
@@ -409,7 +474,7 @@ static void copyRows(const uint16_t *from, int y0, int y1, int step, uint16_t *o
 
 static void render(const Frame &f, int y0, int y1, int step, uint16_t *out) {
   if (f.kind == Show::MARQUEE) strip.render(f.view, y0, y1, step, out);
-  else if (f.kind == Show::STICKMAN) copyRows(f.painted, y0, y1, step, out);
+  else if (f.kind == Show::STICKMAN || f.kind == Show::WORLD) copyRows(f.painted, y0, y1, step, out);
   else if (f.kind == Show::MAZE) labyrinth.render(f.game, y0, y1, step, out);
   else if (f.kind == Show::IRIDESCENT) film.render(*f.film, y0, y1, step, out);
   else palette.render(f.field, y0, y1, step, out);
@@ -499,9 +564,8 @@ static void lockForRefresh() {
 // The room takes both processors to paint, and there is no time to spare for keeping the pixels
 // somewhere. So they do it while the picture is already on its way to the display. Each takes the next
 // strip, as long as there are any left and there is a free buffer to paint it in. drawTask sends them.
-static constexpr int ROOM_BUFFERS = 8;
 static uint16_t *roomBuffers[ROOM_BUFFERS];
-static std::atomic<int> stripsTaken, stripsPainted, stripsSent;
+static std::atomic<int> stripsTaken{ROOM_STRIPS}, stripsPainted, stripsSent;
 static std::atomic<bool> stripReady[ROOM_STRIPS];
 static SemaphoreHandle_t roomPainted;  // when all of them are
 static TaskHandle_t simulator, helper, drawer;
@@ -534,10 +598,28 @@ static void paintRoom(int painter) {
     if (!paintStrip(painter)) ulTaskNotifyTake(pdTRUE, 1);
 }
 
+// The stick figure takes both processors too, when he is casting spells. Painting goes back and forth
+// over the pixels, so it is done in fast memory, a strip at a time.
+static stickman::Scene *figureScene;
+static uint16_t *figurePixels;
+static std::atomic<int> figureTaken{HEIGHT}, figureLeft;  // the next row to paint, and strips that are not finished
+static SemaphoreHandle_t figurePainted;                   // when they all are
+
+static void paintFigure(uint16_t *strip) {
+  while (figureTaken < HEIGHT) {
+    const int y = figureTaken.fetch_add(WORK_ROWS);
+    if (y >= HEIGHT) return;
+    painter.render(*figureScene, y, y + WORK_ROWS, 1, strip);
+    memcpy(figurePixels + y * WIDTH, strip, WIDTH * WORK_ROWS * 2);
+    if (figureLeft.fetch_sub(1) == 1) xSemaphoreGive(figurePainted);
+  }
+}
+
 static void helpTask(void *) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     paintRoom(1);
+    paintFigure(shared.figure[1]);
   }
 }
 
@@ -581,12 +663,17 @@ static void drawFrame() {
     xSemaphoreGive(lock);
     return;
   }
+  constexpr int SEND_US = WIDTH * ROWS * 16 / 80;  // at 80 MHz
+  const bool share = front->kind == Show::STICKMAN;  // helpTask has work to do
+  uint32_t busyUntil = 0;
   int which = 0;
   lcd.startWrite();
   for (int y = 0; y < HEIGHT; y += ROWS, which ^= 1) {
     if (y) render(*front, y, y + ROWS, 1, strips[which]);
+    if (y && share) pauseUntil(busyUntil);
     while (lcd.dmaBusy()) {}
     lcd.pushImageDMA(0, y, WIDTH, ROWS, reinterpret_cast<const lgfx::swap565_t *>(strips[which]));
+    busyUntil = micros() + SEND_US;
   }
   while (lcd.dmaBusy()) vTaskDelay(1);
   lcd.endWrite();
@@ -602,40 +689,48 @@ static void drawTask(void *) {
     if (front->kind == Show::ROOM) drawRoom();
     else drawFrame();
     if (frameUs > slowestUs) slowestUs = frameUs;
-    if (frameUs > 25000) lateFrames++;
-    frames++;
+    if (frameUs > 25000) lateFrames++, allLate++;
+    frames++, allFrames++;
     xSemaphoreGive(frameDrawn);
   }
+}
+
+// Returns whether shared was someone else's.
+static bool claim(Owner now) {
+  if (owner == now) return false;
+  if (owner == Owner::ROOM) {  // its last frame may still be on its way to the display
+    xSemaphoreTake(frameDrawn, portMAX_DELAY);
+    xSemaphoreGive(frameDrawn);
+  }
+  owner = now;
+  return true;
 }
 
 // Kept apart from each other: merged into one function, the compiler makes the liquid 10% slower.
 static __attribute__((noinline)) void stepLiquid(float dt, float gx, float gy) {
   liquid::Simulation &water = shared.water;
-  if (roomHasIt) {
-    new (&water) liquid::Simulation();
-    roomHasIt = false;
-  }
+  if (claim(Owner::LIQUID)) new (&water) liquid::Simulation();
   water.setLevel(config.liquid[3]);
   water.step(dt, gx, gy);
   water.draw(back->field);
 }
 
+static_assert(WORK_ROWS == world::Scene::STRIP, "they share it");
+
 static __attribute__((noinline)) void stepStickman(float dt, float gx, float gy) {
-  static stickman::Scene scene;
-  uint16_t *const pixels = paintings[back - buffers];
+  claim(Owner::OTHER);
   figure.step(dt, gx, gy);
-  figure.draw(scene);
-  // Painting goes back and forth over the pixels, so do it in fast memory, a strip at a time.
-  constexpr int ROWS = 32;
-  static uint16_t strip[WIDTH * ROWS] __attribute__((aligned(4)));
-  for (int y = 0; y < HEIGHT; y += ROWS) {
-    painter.render(scene, y, y + ROWS, 1, strip);
-    memcpy(pixels + y * WIDTH, strip, sizeof strip);
-  }
-  back->painted = pixels;
+  figure.draw(*figureScene);
+  back->painted = figurePixels = paintings[back - buffers];
+  figureLeft = HEIGHT / WORK_ROWS;
+  figureTaken = 0;
+  xTaskNotifyGive(helper);
+  paintFigure(shared.figure[0]);
+  xSemaphoreTake(figurePainted, portMAX_DELAY);
 }
 
 static __attribute__((noinline)) void stepMarquee(float dt) {
+  claim(Owner::OTHER);
   back->view = strip.step(dt);
 }
 
@@ -645,10 +740,8 @@ static __attribute__((noinline)) void stepMaze(float dt, float gx, float gy, boo
 }
 
 static __attribute__((noinline)) void stepRoom(float dt, bool entering) {
-  if (!roomHasIt) {
-    roomHasIt = true;
-    parlour.begin(roomBaked, ROOM_END - ROOM_START, &shared.room.fast, roomLists, roomSlow, esp_random());
-  }
+  if (claim(Owner::ROOM))
+    parlour.begin(roomBaked, ROOM_END - ROOM_START, &shared.room.fast, &shared.room.lists, roomSlow, esp_random());
   if (entering) parlour.enter();
   // From the sensor's directions to the room's: x right, y down, z away from the viewer.
   constexpr float RADIANS = 0.0174533f;
@@ -659,6 +752,229 @@ static __attribute__((noinline)) void stepIridescent(float dt, float gx, float g
   auto *const view = reinterpret_cast<iridescent::View *>(paintings[back - buffers]);
   film.step(dt, gx, gy, imu.ok() ? imu.z : 0, *view);
   back->film = view;
+}
+
+static __attribute__((noinline)) void stepWorld(float dt, float gx, float gy) {
+  static float restX = 0, restY = 1, shaken = 0, sinceQuake = 99, sinceWind = 99;
+  static bool taking = false, talking = false;
+  if (imu.ok()) {
+    // Tilting it from how it usually rests sends the wind that way, and shaking it shakes the earth.
+    const float x = gx - restX, y = gy - restY;
+    restX += x * dt / 15, restY += y * dt / 15;
+    sinceWind += dt, sinceQuake += dt;
+    const float tilt = sqrtf(x * x + y * y);
+    if (tilt > 0.3f && sinceWind > 1 && !windWanted) {
+      windToX = x / tilt, windToY = y / tilt;
+      scene.blow(windToX, windToY);
+      windWanted = true;
+      sinceWind = 0;
+    }
+    const float force = fabsf(sqrtf(imu.x * imu.x + imu.y * imu.y + imu.z * imu.z) - 1);
+    shaken = fmaxf(0, shaken + (force > 0.6f ? force - 0.6f : 0) * dt - 0.15f * dt);
+    if (shaken > 0.5f && sinceQuake > 20) {
+      shaken = sinceQuake = 0;
+      quakeWanted = true;
+      scene.shake();
+    }
+  }
+  if (rumble.exchange(false)) scene.shake();
+  if (nextReady && !taking) scene.show(globe->next, globe->life), taking = true;
+  if (lettersReady && !talking) scene.caption(globe->letters, lettersHeight), talking = true;
+  uint16_t *const out = paintings[back - buffers];
+  claim(Owner::OTHER);
+  scene.draw(dt, globe->map, out, shared.strip);
+  if (taking && scene.taken()) taking = false, nextReady = false;
+  if (talking && !scene.talking()) talking = false, lettersReady = false;
+  back->painted = out;
+}
+
+// Puts a few lines of text where the scene can fade them in.
+static void writeCaption(uint32_t year, const char *text) {
+  static LGFX_Sprite page;
+  constexpr int LINE = 15, LINES = world::CAPTION_H / LINE;
+  if (!page.getBuffer()) {
+    page.setPsram(true);
+    page.setColorDepth(8);
+    if (!page.createSprite(WIDTH, world::CAPTION_H)) return;
+    page.setFont(&fonts::DejaVu12);
+    page.setTextColor(0xFFFFFFu);
+  }
+  page.fillSprite(0);
+  char line[48];
+  snprintf(line, sizeof line, "Year %u", (unsigned)year);
+  page.drawString(line, 6, 0);
+  int row = 1;
+  for (const char *p = text; *p && row < LINES; row++) {
+    size_t fits = 0;
+    for (size_t n = 1; n < sizeof line; n++) {  // the most words that fit
+      if (p[n] && p[n] != ' ') continue;
+      memcpy(line, p, n);
+      line[n] = 0;
+      if (fits && page.textWidth(line) > WIDTH - 10) break;
+      fits = n;
+      if (!p[n]) break;
+    }
+    if (!fits) break;
+    memcpy(line, p, fits);
+    line[fits] = 0;
+    page.drawString(line, 6, row * LINE);
+    p += fits;
+    while (*p == ' ') p++;
+  }
+  memcpy(globe->letters, page.getBuffer(), sizeof globe->letters);
+  lettersHeight = row * LINE + 3;
+  lettersReady = true;
+}
+
+static void describeWorld(const world::World &w, char *out, size_t room) {
+  const int n = w.leader();
+  if (n < 0) {
+    snprintf(out, room, "No one lives here");
+    return;
+  }
+  int nations = 0;
+  float people = 0;
+  for (const world::Nation &m : w.s.nations)
+    if (m.alive) nations++, people += m.pop;
+  char name[12];
+  spell(w.s.nations[n].name, name);
+  snprintf(out, room, nations > 1 ? "%d00 people in %d nations. The %s are the largest" : "%d00 people in %d nation, the %s",
+           (int)(people + 0.5f), nations, name);
+}
+
+static void beginWorld() {
+  globe->world.begin(esp_random(), &globe->scratch);
+}
+
+static TaskHandle_t historian;
+static void historyTask(void *) {
+  world::World &w = globe->world;
+  world::View &view = globe->view;
+  static world_store::Saver saver;
+  bool saveSoon = false;  // so that it does not come back as another one
+  xSemaphoreTake(worldLock, portMAX_DELAY);
+  worldSaved = world_store::load(&w.s, sizeof w.s, globe->sector);
+  w.w = &globe->scratch;
+  if (!worldSaved) beginWorld(), saveSoon = true;
+  xSemaphoreGive(worldLock);
+  uint32_t due = millis(), savedAt = millis(), wroteAt = 0;
+  bool changed = true, visible = false;
+  char text[160];
+  for (;; vTaskDelay(5)) {
+    const bool wasVisible = visible;
+    visible = show == Show::WORLD;
+    if (visible && !wasVisible) {
+      changed = true;
+      if (!lettersReady) {
+        describeWorld(w, text, sizeof text);
+        writeCaption(w.s.year, text);
+      }
+    }
+
+    // A piece of the world at a time, and no years go by meanwhile.
+    if (saver.busy()) {
+      if (millis() - wroteAt < 250) continue;
+      xSemaphoreTake(lock, portMAX_DELAY);  // everything stops, so do it between two frames
+      const uint32_t start = micros();
+      const bool ok = saver.step();
+      const uint32_t took = micros() - start;
+      xSemaphoreGive(lock);
+      if (took > eraseUs) eraseUs = took;
+      wroteAt = millis();
+      if (!saver.busy() && ok) worldSaved++;
+      continue;
+    }
+
+    const uint32_t pace = PACES[config.world[0]];
+    if (due - millis() > pace && (int32_t)(due - millis()) > 0) due = millis() + pace;  // it was slower before
+    if (newWorld) {
+      xSemaphoreTake(worldLock, portMAX_DELAY);
+      beginWorld();
+      xSemaphoreGive(worldLock);
+      newWorld = false;
+      due = millis() + pace;
+      changed = true;
+      saveSoon = true;
+    } else if ((int32_t)(millis() - due) >= 0 || quakeWanted) {
+      due += pace;
+      if ((int32_t)(millis() - due) > 0) due = millis();  // it cannot keep up
+      const uint32_t told = w.s.greatCount;
+      const uint32_t start = micros();
+      xSemaphoreTake(worldLock, portMAX_DELAY);
+      if (windWanted) w.blowFrom(windToX, windToY), windWanted = false;
+      if (quakeWanted) w.shake(), quakeWanted = false;
+      w.step();
+      xSemaphoreGive(worldLock);
+      const uint32_t took = micros() - start;
+      if (took > yearUs) yearUs = took;
+      changed = true;
+      const world::Event *news = nullptr;
+      for (uint32_t i = told; i < w.s.greatCount; i++) {
+        const world::Event &e = w.s.great[i % world::GREAT];
+        if (!news || world::EVENT_WEIGHT[e.kind] > world::EVENT_WEIGHT[news->kind]) news = &e;
+        if (e.kind == world::ERUPTION || e.kind == world::BURIED || e.kind == world::METEOR || e.kind == world::BURNING) rumble = visible;
+      }
+      if (news && visible && !lettersReady) {
+        world::World::tell(*news, text);
+        writeCaption(news->year, text);
+      }
+    }
+
+    if (visible && changed && !nextReady) {
+      const uint32_t start = micros();
+      for (int y = 0; y < HEIGHT; y++) view.paintRow(w, y, globe->next);
+      view.paintPlaces(w, globe->next);
+      globe->life.take(w);
+      const uint32_t took = micros() - start;
+      if (took > mapUs) mapUs = took;
+      changed = false;
+      nextReady = true;
+    }
+
+    // Saving makes other screens stutter, so do it less often there. But not too seldom, as the RESET button,
+    // which also changes screens, takes the world back to when it was last saved.
+    if (saveSoon || millis() - savedAt > (visible ? 300000 : 600000)) {
+      saveSoon = false;
+      savedAt = millis();
+      saver.start(&w.s, sizeof w.s, worldSaved + 1, globe->sector);
+    }
+  }
+}
+
+// The reply line is followed by text. Its first line has the year, hundreds of people, number of nations,
+// age and largest nation, and then there is one for each event, oldest first: year, how much it matters
+// (1 to 5) and what happened. There are tabs between all of these.
+static void sendChronicle(bool all) {
+  char *const out = (char *)pixels;
+  const size_t room = FRAME_BYTES - 200;
+  char name[12] = "", line[160];
+  xSemaphoreTake(worldLock, portMAX_DELAY);
+  const world::World &w = globe->world;
+  const world::State &s = w.s;
+  int nations = 0;
+  float people = 0;
+  for (const world::Nation &n : s.nations)
+    if (n.alive) nations++, people += n.pop;
+  const int first = w.leader();
+  if (first >= 0) spell(s.nations[first].name, name);
+  size_t at = sprintf(out, "%u\t%d\t%d\t%d\t%s\n", (unsigned)s.year, (int)(people + 0.5f), nations,
+                      first >= 0 ? world::World::ageOf(s.nations[first].tech) : 0, name);
+  auto add = [&](const world::Event &e) {
+    world::World::tell(e, line);
+    if (at < room) at += sprintf(out + at, "%u\t%d\t%s\n", (unsigned)e.year, world::EVENT_WEIGHT[e.kind], line);
+  };
+  // What matters is remembered for longer than the rest.
+  constexpr uint32_t MOST = 400;
+  const uint32_t from = s.eventCount > world::EVENTS ? s.eventCount - world::EVENTS : 0;
+  const uint32_t since = !all || !s.eventCount ? UINT32_MAX : from ? s.events[from % world::EVENTS].year : 0;
+  for (uint32_t i = s.greatCount > MOST ? s.greatCount - MOST : 0; i < s.greatCount; i++)
+    if (s.great[i % world::GREAT].year < since) add(s.great[i % world::GREAT]);
+  if (all)
+    for (uint32_t i = from; i < s.eventCount; i++)
+      if (world::EVENT_WEIGHT[s.events[i % world::EVENTS].kind] > 1) add(s.events[i % world::EVENTS]);
+  xSemaphoreGive(worldLock);
+  reply("TDSP OK %u\n", (unsigned)at);
+  send(out, at);
 }
 
 // Called for every frame, which is often enough to notice a quick tap.
@@ -703,6 +1019,7 @@ static void simulateTask(void *) {
     else if (now == Show::MAZE) stepMaze(dt, gx, gy, entering);
     else if (now == Show::ROOM) stepRoom(dt, entering);
     else if (now == Show::IRIDESCENT) stepIridescent(dt, gx, gy);
+    else if (now == Show::WORLD) stepWorld(dt, gx, gy);
     else stepLiquid(dt, gx, gy);
     const uint32_t took = micros() - start;
     if (took > workUs) workUs = took;
@@ -725,20 +1042,21 @@ void setup() {
   rx = (uint8_t *)ps_malloc(FRAME_BYTES);
   pixels = (uint8_t *)ps_malloc(FRAME_BYTES);
   unpacker = (tinfl_decompressor *)ps_malloc(sizeof(tinfl_decompressor));
+  spareUnpacker = (tinfl_decompressor *)ps_malloc(sizeof(tinfl_decompressor));
   if (void *const p = ps_malloc(sizeof(Frame))) snapshot = new (p) Frame();
   for (uint8_t *&m : messages) m = (uint8_t *)ps_malloc(marquee::MAX_BYTES);
   for (uint16_t *&p : paintings) p = (uint16_t *)ps_malloc(FRAME_BYTES);
   auto *board = (uint16_t *)ps_malloc(FRAME_BYTES);
   roomBaked = (uint8_t *)ps_malloc(ROOM_END - ROOM_START);  // twice as fast there as in flash
-  roomLists = (room::Canvas::Lists *)heap_caps_malloc(sizeof(room::Canvas::Lists), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   roomSlow = (room::Canvas::Slow *)ps_malloc(sizeof(room::Canvas::Slow));
+  globe = (WorldMemory *)ps_calloc(1, sizeof(WorldMemory));
   auto *slots = (uint8_t *)ps_malloc(marquee::Strip::SLOTS * marquee::Strip::SLOT_BYTES);
   usb_serial_jtag_ll_disable_intr_mask(USB_SERIAL_JTAG_LL_INTR_MASK);
 
   lcd.init();
   lcd.fillScreen(TFT_BLACK);
-  if (!rx || !pixels || !unpacker || !snapshot || !messages[0] || !messages[1] || !paintings[0] || !paintings[1] || !board || !slots ||
-      !roomBaked || !roomLists || !roomSlow) {
+  if (!rx || !pixels || !unpacker || !spareUnpacker || !snapshot || !messages[0] || !messages[1] || !paintings[0] || !paintings[1] || !board || !slots ||
+      !roomBaked || !roomSlow || !globe) {
     lcd.setBrightness(200);
     lcd.drawString("no PSRAM", 10, 10);
     for (;;) delay(1000);
@@ -751,18 +1069,52 @@ void setup() {
   strip.begin(slots);
   labyrinth.begin(board, esp_random());
   film.begin();
+  scene.begin(globe->clouds, esp_random());
+  worldLock = xSemaphoreCreateMutex();
   restore();
   lcd.setBrightness(config.brightness);
   frameReady = xSemaphoreCreateBinary();
   frameDrawn = xSemaphoreCreateBinary();
   roomPainted = xSemaphoreCreateBinary();
+  figurePainted = xSemaphoreCreateBinary();
+  figureScene = new (ps_malloc(sizeof(stickman::Scene))) stickman::Scene;  // it can do without fast memory
   for (int i = 0; i < ROOM_BUFFERS; i++) roomBuffers[i] = i < 4 ? strips[i / 2] + i % 2 * WIDTH * ROOM_ROWS : shared.room.strips[i - 4];
   xSemaphoreGive(frameDrawn);
   xTaskCreatePinnedToCore(helpTask, "help", 4096, nullptr, 2, &helper, 1);
   xTaskCreatePinnedToCore(simulateTask, "simulate", 8192, nullptr, 1, &simulator, 0);
+  xTaskCreatePinnedToCore(historyTask, "history", 8192, nullptr, 0, &historian, 0);
   // Shares core 1 with helpTask and loop() and goes first, as a late strip would tear. It leaves
   // them the time it spends waiting for the refresh, of which loop() gets what helpTask does not need.
   xTaskCreatePinnedToCore(drawTask, "draw", 4096, nullptr, 3, &drawer, 1);
+  ble::begin();
+}
+
+// Someone wants to use the display over Bluetooth, and has to type what it says here.
+static void showCode() {
+  static uint32_t shown = 0;
+  const uint32_t code = ble::code;
+  if (code == shown) return;
+  shown = code;
+  if (!code) {
+    if (show == Show::HOST) showScreen((Show)config.show);
+    return;
+  }
+  show = Show::HOST;
+  char digits[8];
+  snprintf(digits, sizeof digits, "%06u", (unsigned)(code - 1));
+  xSemaphoreTake(lock, portMAX_DELAY);
+  lcd.fillScreen(0x101413u);
+  lcd.setTextDatum(textdatum_t::middle_center);
+  lcd.setTextColor(0x9AA5A0u);
+  lcd.setFont(&fonts::DejaVu18);
+  lcd.drawString("Bluetooth", WIDTH / 2, 60);
+  lcd.drawString("code", WIDTH / 2, 84);
+  lcd.setTextColor(0xFFFFFFu);
+  lcd.setFont(&fonts::DejaVu56);
+  lcd.drawString(digits + 3, WIDTH / 2, 226);
+  digits[3] = 0;
+  lcd.drawString(digits, WIDTH / 2, 160);
+  xSemaphoreGive(lock);
 }
 
 void loop() {
@@ -781,9 +1133,10 @@ void loop() {
     else changeScreen(1);
   }
   if (savePending && (int32_t)(millis() - savePending) > 3000) save();  // may be 1 ms ahead
-  if (!findMagic(h.magic)) return;
+  ble::look();
+  showCode();
+  if (!findMagic()) return;
   if (!readExact(&h.cmd, sizeof h - 4, 500)) return;
-  memset(h.magic, 0, 4);
 
   uint8_t *const payload = h.cmd == MARQUEE ? messages[!message] : rx;
   if (h.len > (h.cmd == MARQUEE ? marquee::MAX_BYTES : FRAME_BYTES)) {
@@ -805,14 +1158,20 @@ void loop() {
         float gx, gy;
         imu.pull(gx, gy);
       }
-      static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee", "maze", "room", "iridescent"};
+      static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee", "maze", "room", "iridescent", "world"};
       reply("TDSP OK %d %d uptime_ms=%lu showing=%s fps=%.1f late=%u slowest_ms=%.1f work_ms=%.1f draw_ms=%.1f "
-            "imu=%.2f,%.2f,%.2f turn=%.0f,%.0f,%.0f twists=%u presses=%u knocks=%u reset=%d saved=%d\n",
+            "imu=%.2f,%.2f,%.2f turn=%.0f,%.0f,%.0f twists=%u presses=%u knocks=%u reset=%d reason=%d saved=%d year=%u year_ms=%.0f map_ms=%.0f erase_ms=%.0f world_saves=%u "
+            "heap=%u largest=%u lowest=%u psram=%u stack=%u bluetooth=%s all_frames=%u all_late=%u\n",
             WIDTH, HEIGHT, (unsigned long)millis(), NAMES[(int)show],
             frames * 1e6f / (micros() - countedFrom), (unsigned)lateFrames, slowestUs / 1000.0f, workUs / 1000.0f,
             drawUs / 1000.0f, imu.x, imu.y, imu.z, imu.turnX, imu.turnY, imu.turnZ,
-            (unsigned)twists, (unsigned)presses, (unsigned)parlour.knocks(), wasReset, isSaved());
-      frames = lateFrames = slowestUs = workUs = drawUs = 0;
+            (unsigned)twists, (unsigned)presses, (unsigned)parlour.knocks(), wasReset, (int)esp_reset_reason(), isSaved(),
+            (unsigned)globe->world.s.year, yearUs / 1000.0f, mapUs / 1000.0f, eraseUs / 1000.0f, (unsigned)worldSaved,
+            (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap(), (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getFreePsram(),
+            (unsigned)uxTaskGetStackHighWaterMark(historian),
+            ble::failure ? ble::failure : ble::connected ? ble::trusted ? "paired" : "connected" : "waiting",
+            (unsigned)allFrames, (unsigned)allLate);
+      frames = lateFrames = slowestUs = workUs = drawUs = yearUs = mapUs = eraseUs = 0;
       countedFrom = micros();
       break;
     }
@@ -865,6 +1224,27 @@ void loop() {
       applyConfig();
       if (h.arg != 1) showScreen(Show::IRIDESCENT);
       reply("TDSP OK\n");
+      break;
+    case WORLD:
+      if (h.len != 2 || rx[0] > 3) {
+        reply("TDSP ERR size\n");
+        break;
+      }
+      config.world[0] = rx[0];
+      if (rx[1]) newWorld = true;
+      if (h.arg != 1) showScreen(Show::WORLD);
+      reply("TDSP OK\n");
+      break;
+    case TRICK:
+      if (!h.arg || h.arg >= stickman::TRICKS) {
+        reply("TDSP ERR trick\n");
+        break;
+      }
+      figure.ask(h.arg);
+      reply("TDSP OK\n");
+      break;
+    case CHRONICLE:
+      sendChronicle(h.arg == 1);
       break;
     case MARQUEE:
       startMarquee(h);
