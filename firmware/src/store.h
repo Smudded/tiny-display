@@ -21,10 +21,12 @@ struct Config {
   uint8_t world[2];
   uint8_t pet[3];
   uint8_t boat = 0;  // was unused, and 0, before there were boats
+  uint8_t tree = 0;  // pace: 0 normal, 1 slow, 2 fast
+  uint8_t unused3 = 0;
 
   bool operator==(const Config &o) const { return memcmp(this, &o, sizeof o) == 0; }
 };
-static_assert(sizeof(Config) == 50, "no padding, as it is compared byte by byte");
+static_assert(sizeof(Config) == 52, "no padding, as it is compared byte by byte");
 
 // Leaves config alone if nothing usable is stored, and those parts of it that are not.
 inline bool load(Config &config) {

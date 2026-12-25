@@ -3,10 +3,11 @@
 // Shows either pixels sent by the host over USB serial (see tinydisplay.py) or something of its
 // own: a scrolling message, or something that follows the motion sensor, which is a liquid, a stick
 // figure trying to stand up straight, a marble maze, a room behind the glass, an iridescent film, a
-// small world that makes its own history or a pet made of jelly. The host can have this setup saved in flash, and the
-// display then comes back with it whenever it gets power, with or without a host. The BOOT button or
-// a quick double twist of the wrist moves on to the next of these screens, and the RESET button to
-// the one before. Only the pet has the BOOT button to himself: there it is a hand that strokes him.
+// small world that makes its own history, a pet made of jelly or a tree on a hill. The host can have this
+// setup saved in flash, and the display then comes back with it whenever it gets power, with or without a
+// host. The BOOT button or a quick double twist of the wrist moves on to the next of these screens, and the
+// RESET button to the one before. Only the pet has the BOOT button to himself: there it is a hand that
+// strokes him.
 //
 // The host can also use Bluetooth, see ble.h. The packets are the same.
 //
@@ -29,6 +30,7 @@
 #include "boat.h"
 #include "imu.h"
 #include "iridescent.h"
+#include "knock.h"
 #include "liquid.h"
 #include "marquee.h"
 #include "maze.h"
@@ -36,6 +38,7 @@
 #include "room.h"
 #include "stickman.h"
 #include "store.h"
+#include "tree_scene.h"
 #include "twist.h"
 #include "world_scene.h"
 #include "world_store.h"
@@ -132,6 +135,8 @@ enum Cmd : uint8_t {
   TRICK = 16,       // arg: what the stick figure should do now, see stickman::Trick
   PET = 17,         // payload: red, green, blue of the pet (*)
   BOAT = 18,        // payload: what floats in the liquid, see boat::Kind (*)
+  TREE = 19,        // payload: pace 0 to 2, see TICK_MS; 1 to begin with a new hill or 0; tree::Weather to see now or 255;
+                    // and if there is a fourth byte, years that are to pass at once (*)
 };
 // (*) also shows that screen, unless arg is 1
 
@@ -145,11 +150,11 @@ static size_t messageLen = 0;
 static uint32_t messageCrc = 0;
 static bool messageStored = false;  // whether flash holds the same one
 
-enum class Show : uint8_t { HOST, LIQUID, STICKMAN, MARQUEE, MAZE, ROOM, IRIDESCENT, WORLD, PET };  // stored in flash
+enum class Show : uint8_t { HOST, LIQUID, STICKMAN, MARQUEE, MAZE, ROOM, IRIDESCENT, WORLD, PET, TREE };  // stored in flash
 
 // What simulateTask hands over to be drawn. The pixels are made on the way to the display, except
-// those of the stick figure, the pet and the world: that takes too long. Of the room there is only one, see
-// drawRoom().
+// those of the stick figure, the pet, the world and the tree: that takes too long. Of the room there is
+// only one, see drawRoom().
 struct Frame {
   Show kind;
   union {
@@ -194,16 +199,23 @@ struct PetMemory {
   pet::Painter painter;
   pet::Scene scene;
 };
+struct TreeMemory {
+  alignas(4) uint16_t strips[2][WIDTH * WORK_ROWS];  // one for each processor
+  tree::Scene scene;
+  tree::View view;                                   // only treeTask touches it while treeShown
+  uint8_t clouds[tree::Scene::CLOUD_BYTES];
+};
 static union Shared {
   liquid::Simulation water;
   RoomMemory room;
   alignas(4) uint16_t strip[WIDTH * WORK_ROWS];  // for the world
   alignas(4) uint16_t figure[2][WIDTH * WORK_ROWS];  // for the stick figure, one for each processor
   PetMemory pet;
+  TreeMemory tree;
   tinfl_decompressor unpacker;                   // for the marquee
   Shared() : water() {}
 } shared;
-enum class Owner { LIQUID, ROOM, OTHER };  // of what is in there; the others keep nothing
+enum class Owner { LIQUID, ROOM, TREE, OTHER };  // of what is in there; the others keep nothing
 static Owner owner = Owner::LIQUID;
 static std::atomic<bool> roomWanted, roomCopied;  // ask for a copy of the room in pixels; and it is being made
 static liquid::Palette palette;
@@ -211,7 +223,7 @@ static boat::Simulation vessel;
 static stickman::Simulation figure;
 static stickman::Painter painter;
 static pet::Simulation *blot;
-static uint16_t *paintings[2];  // for the stick figure, the pet and the world; the iridescent film keeps its views there too
+static uint16_t *paintings[2];  // for the stick figure, the pet, the world and the tree; the iridescent film keeps its views there too
 static_assert(sizeof(iridescent::View) <= FRAME_BYTES, "paintings");
 static iridescent::Film film;
 static marquee::Strip strip;
@@ -243,6 +255,31 @@ static std::atomic<bool> newWorld, quakeWanted, windWanted, rumble;
 static float windToX, windToY;
 static uint32_t worldSaved;  // count of the last save, 0 if there is none
 static volatile uint32_t yearUs, mapUs, eraseUs;  // the longest each took
+
+// The hill also goes on whichever screen is showing: treeTask makes its time pass, and paints the tree
+// as the wind bends it, in the time that nothing else needs.
+struct Grove {
+  tree::Hill hill;
+  uint16_t layers[2][WIDTH * HEIGHT];  // as it is seen, and to be taken over
+  uint16_t ground[tree::View::GROUND_ROOM];
+  tree::Look looks[2];                 // that go with the layers
+  uint8_t sector[world_store::SECTOR];
+};
+static Grove *grove;
+static SemaphoreHandle_t hillLock;  // held while time passes there
+static constexpr uint32_t TICK_MS[] = {1250, 2500, 156};  // a day takes 2 minutes, 4 minutes or 15 seconds
+static std::atomic<bool> treeShown, treeBusy;  // set by simulateTask, and by treeTask while it uses shared
+static std::atomic<bool> layerReady;           // set by treeTask, cleared by simulateTask when it has taken it over
+static std::atomic<int> layerSeen;             // which one is
+static std::atomic<bool> newHill;
+static std::atomic<int> weatherWanted{255};
+static std::atomic<int> ticksWanted;  // time that is to pass as fast as it can
+static TaskHandle_t gardener, treeHelper;
+static constexpr int TREE_PIECES = tree::View::BANDS + 1;  // the last one is what the animals have to know about it
+static std::atomic<int> bandsTaken{TREE_PIECES}, bandsLeft;  // the next one to paint, and those not finished
+static volatile uint32_t tickedAt;             // ms
+static uint32_t treeSaved;                     // count of the last save, 0 if there is none
+static volatile uint32_t tickUs, layerUs, layersPainted, stepUs;  // the longest each took
 
 static Frame buffers[2], *front = &buffers[0], *back = &buffers[1];
 
@@ -292,7 +329,7 @@ static void send(const void *data, size_t len) {
 }
 
 static void reply(const char *fmt, ...) {
-  char buf[640];
+  char buf[900];
   va_list ap;
   va_start(ap, fmt);
   int len = vsnprintf(buf, sizeof buf, fmt, ap);
@@ -379,12 +416,13 @@ static void applyConfig() {
   film.set(i, i[18], i[19]);
   if (config.world[0] > 3) config.world[0] = 1;
   if (config.boat >= boat::KINDS) config.boat = boat::NONE;
+  if (config.tree > 2) config.tree = 0;
   xSemaphoreGive(lock);
 }
 
 // Returns false if there is nothing to show there.
 static bool showScreen(Show screen) {
-  if (screen == Show::HOST || screen > Show::PET || (screen == Show::MARQUEE && !messageLen)) return false;
+  if (screen == Show::HOST || screen > Show::TREE || (screen == Show::MARQUEE && !messageLen)) return false;
   config.show = (uint8_t)screen;
   show = screen;
   return true;
@@ -392,7 +430,7 @@ static bool showScreen(Show screen) {
 
 // by: 1 for the next screen, -1 for the one before.
 static void changeScreen(int by) {
-  static const Show ORDER[] = {Show::MARQUEE, Show::LIQUID, Show::STICKMAN, Show::MAZE, Show::ROOM, Show::IRIDESCENT, Show::WORLD, Show::PET};
+  static const Show ORDER[] = {Show::MARQUEE, Show::LIQUID, Show::STICKMAN, Show::MAZE, Show::ROOM, Show::IRIDESCENT, Show::WORLD, Show::PET, Show::TREE};
   constexpr int COUNT = sizeof ORDER / sizeof *ORDER;
   int at = 0;
   while (ORDER[at] != (Show)config.show) at++;
@@ -490,7 +528,7 @@ static void copyRows(const uint16_t *from, int y0, int y1, int step, uint16_t *o
 
 static void render(const Frame &f, int y0, int y1, int step, uint16_t *out) {
   if (f.kind == Show::MARQUEE) strip.render(f.view, y0, y1, step, out);
-  else if (f.kind == Show::STICKMAN || f.kind == Show::WORLD || f.kind == Show::PET) copyRows(f.painted, y0, y1, step, out);
+  else if (f.kind == Show::STICKMAN || f.kind == Show::WORLD || f.kind == Show::PET || f.kind == Show::TREE) copyRows(f.painted, y0, y1, step, out);
   else if (f.kind == Show::MAZE) labyrinth.render(f.game, y0, y1, step, out);
   else if (f.kind == Show::IRIDESCENT) film.render(*f.film, y0, y1, step, out);
   else {
@@ -538,6 +576,8 @@ static constexpr int SAFE_LINE = 110, LINE_US = 49, LINES = 343;
 static constexpr int ROWS = 64;
 DMA_ATTR static uint16_t strips[2][WIDTH * ROWS];
 
+// The tree gets a frame for every other refresh. The rest of the time goes to painting its branches, and
+// at twice the rate they would move only once a second.
 // If this is the right moment, in the first refresh that has not had a frame yet, returns 0 and holds
 // the lock. Or else returns for how many microseconds to wait.
 static int tryRefresh() {
@@ -546,7 +586,7 @@ static int tryRefresh() {
   const int line = lcd.scanLine();
   const uint32_t refresh = micros() - line * LINE_US;  // when this refresh began
   const uint32_t gap = refresh - lastRefresh;  // wraps to a huge number if a hair below zero
-  const bool fresh = gap > 8000 && gap < UINT32_MAX - 8000;
+  const bool fresh = gap > (front->kind == Show::TREE ? 25000 : 8000) && gap < UINT32_MAX - 8000;
   if (fresh && line >= SAFE_LINE) {
     frameUs = gap;  // one refresh normally, two if a frame came too late
     lastRefresh = refresh;
@@ -617,21 +657,29 @@ static void paintRoom(int painter) {
     if (!paintStrip(painter)) ulTaskNotifyTake(pdTRUE, 1);
 }
 
-// The stick figure takes both processors too, when he is casting spells, and so does the pet. Painting goes back and forth
-// over the pixels, so it is done in fast memory, a strip at a time.
+// The stick figure takes both processors too, when he is casting spells, and so do the pet and the tree.
+// Painting goes back and forth over the pixels, so it is done in fast memory, a strip at a time.
 static stickman::Scene *figureScene;
 static uint16_t *figurePixels;
-static bool figureIsPet;  // which of them it is; only changes while nothing is being painted
+static Show figureKind;  // which of them it is; only changes while nothing is being painted
 static std::atomic<int> figureTaken{HEIGHT}, figureLeft;  // the next row to paint, and strips that are not finished
 static SemaphoreHandle_t figurePainted;                   // when they all are
+
+// Copies pixels with their two bytes swapped, as the display takes them.
+static void copySwapped(const uint16_t *from, int count, uint16_t *to) {
+  const uint32_t *in = (const uint32_t *)from, *const end = in + count / 2;
+  for (uint32_t *out = (uint32_t *)to; in < end; in++, out++) *out = (*in & 0x00FF00FF) << 8 | (*in >> 8 & 0x00FF00FF);
+}
 
 static void paintFigure(uint16_t *strip) {
   while (figureTaken < HEIGHT) {
     const int y = figureTaken.fetch_add(WORK_ROWS);
     if (y >= HEIGHT) return;
-    if (figureIsPet) shared.pet.painter.render(shared.pet.scene, y, y + WORK_ROWS, 1, strip);
+    if (figureKind == Show::PET) shared.pet.painter.render(shared.pet.scene, y, y + WORK_ROWS, 1, strip);
+    else if (figureKind == Show::TREE) shared.tree.scene.render(y, y + WORK_ROWS, strip);
     else painter.render(*figureScene, y, y + WORK_ROWS, 1, strip);
-    memcpy(figurePixels + y * WIDTH, strip, WIDTH * WORK_ROWS * 2);
+    if (figureKind == Show::TREE) copySwapped(strip, WIDTH * WORK_ROWS, figurePixels + y * WIDTH);
+    else memcpy(figurePixels + y * WIDTH, strip, WIDTH * WORK_ROWS * 2);
     if (figureLeft.fetch_sub(1) == 1) xSemaphoreGive(figurePainted);
   }
 }
@@ -685,7 +733,7 @@ static void drawFrame() {
     return;
   }
   constexpr int SEND_US = WIDTH * ROWS * 16 / 80;  // at 80 MHz
-  const bool share = front->kind == Show::STICKMAN || front->kind == Show::PET;  // helpTask has work to do
+  const bool share = front->kind == Show::STICKMAN || front->kind == Show::PET || front->kind == Show::TREE;  // helpTask has work to do
   uint32_t busyUntil = 0;
   int which = 0;
   lcd.startWrite();
@@ -710,7 +758,7 @@ static void drawTask(void *) {
     if (front->kind == Show::ROOM) drawRoom();
     else drawFrame();
     if (frameUs > slowestUs) slowestUs = frameUs;
-    if (frameUs > 25000) lateFrames++, allLate++;
+    if (frameUs > (front->kind == Show::TREE ? 42000 : 25000)) lateFrames++, allLate++;
     frames++, allFrames++;
     xSemaphoreGive(frameDrawn);
   }
@@ -723,6 +771,8 @@ static bool claim(Owner now) {
     xSemaphoreTake(frameDrawn, portMAX_DELAY);
     xSemaphoreGive(frameDrawn);
   }
+  if (owner == Owner::TREE)
+    while (treeBusy) vTaskDelay(1);
   owner = now;
   return true;
 }
@@ -740,7 +790,7 @@ static __attribute__((noinline)) void stepLiquid(float dt, float gx, float gy) {
 
 static_assert(WORK_ROWS == world::Scene::STRIP, "they share it");
 
-static_assert(offsetof(PetMemory, strips) == 0, "the same strips as the stick figure's");
+static_assert(offsetof(PetMemory, strips) == 0, "the same strips as the stick figure's");  // and those of the tree
 
 // Have both processors paint what paintFigure() is set up for.
 static void paintTogether() {
@@ -756,7 +806,7 @@ static __attribute__((noinline)) void stepStickman(float dt, float gx, float gy)
   claim(Owner::OTHER);
   figure.step(dt, gx, gy);
   figure.draw(*figureScene);
-  figureIsPet = false;
+  figureKind = Show::STICKMAN;
   paintTogether();
 }
 
@@ -781,7 +831,54 @@ static __attribute__((noinline)) void stepPet(float dt, float gx, float gy, bool
   blot->step(dt, gx, gy, imu.ok() ? imu.z : 0, turning, down && !stillDown);
   blot->draw(m.scene);
   m.painter.prepare(m.scene);
-  figureIsPet = true;
+  figureKind = Show::PET;
+  paintTogether();
+}
+
+static __attribute__((noinline)) void stepTree(float dt, float gx, float gy, bool entering) {
+  static Touch touch;
+  static float rest = 0;  // how it usually leans
+  TreeMemory &m = shared.tree;
+  tree::Hill &hill = grove->hill;
+  if (claim(Owner::TREE) || entering) {
+    while (treeBusy) vTaskDelay(1);  // it may still be at what was there before
+    new (&m.scene) tree::Scene;
+    new (&m.view) tree::View;
+    m.scene.begin(m.clouds, esp_random());
+    m.scene.skipped(hill);
+    touch.ignore();
+    rest = gx;
+    layerReady = false;
+    treeShown = true;
+    while (!layerReady) vTaskDelay(1);
+  }
+  if (layerReady) {
+    layerSeen = !layerSeen;
+    m.scene.show(grove->layers[layerSeen], grove->looks[layerSeen]);
+    layerReady = false;
+  }
+  const uint32_t tickMs = TICK_MS[config.tree];
+  // Something may be growing just now, which takes longer than there is. Then nothing moves for one frame.
+  if (xSemaphoreTake(hillLock, pdMS_TO_TICKS(2))) {
+    if (imu.ok()) {
+      const float turning = sqrtf(imu.turnX * imu.turnX + imu.turnY * imu.turnY + imu.turnZ * imu.turnZ) * 0.0174533f;
+      touch.step(dt, gx, gy, imu.z, turning);
+      if (touch.knocked) hill.knock();
+      if (touch.shaken) hill.shake();
+      // Tilting it from how it usually rests sends the wind that way.
+      rest += (gx - rest) * dt / 15;
+      const float tilt = gx - rest;
+      if (fabsf(tilt) > 0.08f) hill.blow(2 * tilt);
+    }
+    const float part = (millis() - tickedAt) / (float)tickMs;
+    const uint32_t start = micros();
+    m.scene.step(dt, hill, part < 1 ? part : 1, 1000.0f / (tickMs * tree::TICKS));
+    m.scene.finish();
+    const uint32_t took = micros() - start;
+    if (took > stepUs) stepUs = took;
+    xSemaphoreGive(hillLock);
+  }
+  figureKind = Show::TREE;
   paintTogether();
 }
 
@@ -906,10 +1003,10 @@ static TaskHandle_t historian;
 static void historyTask(void *) {
   world::World &w = globe->world;
   world::View &view = globe->view;
-  static world_store::Saver saver;
+  static world_store::Saver saver(world_store::WORLD);
   bool saveSoon = false;  // so that it does not come back as another one
   xSemaphoreTake(worldLock, portMAX_DELAY);
-  worldSaved = world_store::load(&w.s, sizeof w.s, globe->sector);
+  worldSaved = world_store::load(world_store::WORLD, &w.s, sizeof w.s, globe->sector);
   w.w = &globe->scratch;
   if (!worldSaved) beginWorld(), saveSoon = true;
   xSemaphoreGive(worldLock);
@@ -997,6 +1094,95 @@ static void historyTask(void *) {
   }
 }
 
+// Two processors paint the tree, a band at a time.
+static void paintBands() {
+  const int next = !layerSeen;
+  for (int band; (band = bandsTaken.fetch_add(1)) < TREE_PIECES;) {
+    if (band < tree::View::BANDS) shared.tree.view.paintBand(band, grove->ground, grove->layers[next]);
+    else shared.tree.view.describe(grove->looks[next]);
+    if (bandsLeft.fetch_sub(1) == 1) xTaskNotifyGive(gardener);
+  }
+}
+
+static void treeHelpTask(void *) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    paintBands();
+  }
+}
+
+static void treeTask(void *) {
+  tree::Hill &hill = grove->hill;
+  static world_store::Saver saver(world_store::TREE);
+  xSemaphoreTake(hillLock, portMAX_DELAY);
+  treeSaved = world_store::load(world_store::TREE, &hill.s, sizeof hill.s, grove->sector);
+  bool saveSoon = !treeSaved;
+  if (treeSaved) hill.resume();
+  else hill.begin(esp_random());
+  xSemaphoreGive(hillLock);
+  uint32_t savedAt = millis(), wroteAt = 0, movedAt = 0;
+  int rest = 1;  // ms, for historyTask and the idle task, without which the watchdog would restart everything
+  tickedAt = millis();
+  for (;; vTaskDelay(rest)) {
+    rest = 1;
+    const uint32_t tickMs = TICK_MS[config.tree];
+    if (saver.busy()) {  // a piece at a time, and no time passes meanwhile
+      if (millis() - wroteAt >= 250) {
+        xSemaphoreTake(lock, portMAX_DELAY);  // everything stops, so do it between two frames
+        const bool ok = saver.step();
+        xSemaphoreGive(lock);
+        wroteAt = millis();
+        if (!saver.busy() && ok) treeSaved++;
+      }
+    } else if (newHill || weatherWanted != 255 || ticksWanted || millis() - tickedAt >= tickMs) {
+      const uint32_t start = micros();
+      xSemaphoreTake(hillLock, portMAX_DELAY);
+      if (newHill) hill.begin(esp_random()), newHill = false, saveSoon = true;
+      if (weatherWanted != 255) hill.ask(weatherWanted.exchange(255));
+      if (millis() - tickedAt >= tickMs) {
+        tickedAt = millis() - tickedAt < 2 * tickMs ? tickedAt + tickMs : millis();
+        hill.step();
+      }
+      xSemaphoreGive(hillLock);
+      const uint32_t took = micros() - start;
+      if (took > tickUs) tickUs = took;
+      for (; ticksWanted && micros() - start < 100000; ticksWanted--) {  // and the tree is seen to grow meanwhile
+        xSemaphoreTake(hillLock, portMAX_DELAY);
+        hill.step();
+        xSemaphoreGive(hillLock);
+        saveSoon = ticksWanted == 1;
+        rest = 5;
+      }
+    } else if (saveSoon || millis() - savedAt > 600000) {
+      saveSoon = false;
+      savedAt = millis();
+      saver.start(&hill.s, sizeof hill.s, treeSaved + 1, grove->sector);
+    }
+
+    treeBusy = true;
+    if (treeShown && !layerReady) {
+      const uint32_t start = micros(), now = millis();
+      TreeMemory &m = shared.tree;
+      float passed = (now - movedAt) / 1000.0f;
+      movedAt = now;
+      if (passed > 0.5f) passed = 0.02f;
+      for (; passed > 0.001f; passed -= 0.02f) m.view.move(passed < 0.02f ? passed : 0.02f, hill, m.scene.air());
+      m.view.begin(hill, grove->ground);
+      bandsLeft = TREE_PIECES;
+      bandsTaken = 0;
+      xTaskNotifyGive(treeHelper);
+      paintBands();
+      while (bandsLeft) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      layerReady = true;
+      layersPainted++;
+      const uint32_t took = micros() - start;
+      if (took > layerUs) layerUs = took;
+      rest = std::max(2, (int)(took / 8000));
+    }
+    treeBusy = false;
+  }
+}
+
 // The reply line is followed by text. Its first line has the year, hundreds of people, number of nations,
 // age and largest nation, and then there is one for each event, oldest first: year, how much it matters
 // (1 to 5) and what happened. There are tabs between all of these.
@@ -1057,6 +1243,7 @@ static void simulateTask(void *) {
     const Show now = show;
     const bool entering = now != before;
     before = now;
+    if (now != Show::TREE) treeShown = false;
     const bool down = watchButton(now);
     if (now == Show::HOST) {
       vTaskDelay(20);
@@ -1078,6 +1265,7 @@ static void simulateTask(void *) {
     else if (now == Show::IRIDESCENT) stepIridescent(dt, gx, gy);
     else if (now == Show::WORLD) stepWorld(dt, gx, gy);
     else if (now == Show::PET) stepPet(dt, gx, gy, entering, down);
+    else if (now == Show::TREE) stepTree(dt, gx, gy, entering);
     else stepLiquid(dt, gx, gy);
     const uint32_t took = micros() - start;
     if (took > workUs) workUs = took;
@@ -1109,13 +1297,14 @@ void setup() {
   roomSlow = (room::Canvas::Slow *)ps_malloc(sizeof(room::Canvas::Slow));
   globe = (WorldMemory *)ps_calloc(1, sizeof(WorldMemory));
   if (void *const p = ps_malloc(sizeof(pet::Simulation))) blot = new (p) pet::Simulation(esp_random());
+  if (void *const p = ps_malloc(sizeof(Grove))) grove = new (p) Grove;
   auto *slots = (uint8_t *)ps_malloc(marquee::Strip::SLOTS * marquee::Strip::SLOT_BYTES);
   usb_serial_jtag_ll_disable_intr_mask(USB_SERIAL_JTAG_LL_INTR_MASK);
 
   lcd.init();
   lcd.fillScreen(TFT_BLACK);
   if (!rx || !pixels || !unpacker || !spareUnpacker || !snapshot || !messages[0] || !messages[1] || !paintings[0] || !paintings[1] || !board || !slots ||
-      !roomBaked || !roomSlow || !globe || !blot) {
+      !roomBaked || !roomSlow || !globe || !blot || !grove) {
     lcd.setBrightness(200);
     lcd.drawString("no PSRAM", 10, 10);
     for (;;) delay(1000);
@@ -1130,6 +1319,7 @@ void setup() {
   film.begin();
   scene.begin(globe->clouds, esp_random());
   worldLock = xSemaphoreCreateMutex();
+  hillLock = xSemaphoreCreateMutex();
   restore();
   lcd.setBrightness(config.brightness);
   frameReady = xSemaphoreCreateBinary();
@@ -1140,8 +1330,11 @@ void setup() {
   for (int i = 0; i < ROOM_BUFFERS; i++) roomBuffers[i] = i < 4 ? strips[i / 2] + i % 2 * WIDTH * ROOM_ROWS : shared.room.strips[i - 4];
   xSemaphoreGive(frameDrawn);
   xTaskCreatePinnedToCore(helpTask, "help", 4096, nullptr, 2, &helper, 1);
-  xTaskCreatePinnedToCore(simulateTask, "simulate", 8192, nullptr, 1, &simulator, 0);
+  xTaskCreatePinnedToCore(simulateTask, "simulate", 8192, nullptr, 2, &simulator, 0);
   xTaskCreatePinnedToCore(historyTask, "history", 8192, nullptr, 0, &historian, 0);
+  // Not 0, where the idle task takes half of the time.
+  xTaskCreatePinnedToCore(treeHelpTask, "branches", 2560, nullptr, 1, &treeHelper, 1);
+  xTaskCreatePinnedToCore(treeTask, "tree", 3584, nullptr, 1, &gardener, 0);
   // Shares core 1 with helpTask and loop() and goes first, as a late strip would tear. It leaves
   // them the time it spends waiting for the refresh, of which loop() gets what helpTask does not need.
   xTaskCreatePinnedToCore(drawTask, "draw", 4096, nullptr, 3, &drawer, 1);
@@ -1217,10 +1410,11 @@ void loop() {
         float gx, gy;
         imu.pull(gx, gy);
       }
-      static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee", "maze", "room", "iridescent", "world", "pet"};
+      static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee", "maze", "room", "iridescent", "world", "pet", "tree"};
       reply("TDSP OK %d %d uptime_ms=%lu showing=%s fps=%.1f late=%u slowest_ms=%.1f work_ms=%.1f draw_ms=%.1f "
             "imu=%.2f,%.2f,%.2f turn=%.0f,%.0f,%.0f twists=%u presses=%u knocks=%u reset=%d reason=%d saved=%d year=%u year_ms=%.0f map_ms=%.0f erase_ms=%.0f world_saves=%u "
-            "heap=%u largest=%u lowest=%u psram=%u stack=%u bluetooth=%s all_frames=%u all_late=%u pet=%s pet_knocks=%u pet_answers=%u\n",
+            "heap=%u largest=%u lowest=%u psram=%u stack=%u bluetooth=%s all_frames=%u all_late=%u pet=%s pet_knocks=%u pet_answers=%u "
+            "tree_tick=%u tick_ms=%.1f step_ms=%.1f layer_ms=%.1f layers=%.1f tree_saves=%u tree_stack=%u/%u tree_nodes=%d tree_knocks=%u\n",
             WIDTH, HEIGHT, (unsigned long)millis(), NAMES[(int)show],
             frames * 1e6f / (micros() - countedFrom), (unsigned)lateFrames, slowestUs / 1000.0f, workUs / 1000.0f,
             drawUs / 1000.0f, imu.x, imu.y, imu.z, imu.turnX, imu.turnY, imu.turnZ,
@@ -1229,7 +1423,10 @@ void loop() {
             (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap(), (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getFreePsram(),
             (unsigned)uxTaskGetStackHighWaterMark(historian),
             ble::failure ? ble::failure : ble::connected ? ble::trusted ? "paired" : "connected" : "waiting",
-            (unsigned)allFrames, (unsigned)allLate, blot->mood(), (unsigned)blot->knocks(), (unsigned)blot->answers());
+            (unsigned)allFrames, (unsigned)allLate, blot->mood(), (unsigned)blot->knocks(), (unsigned)blot->answers(),
+            (unsigned)grove->hill.s.tick, tickUs / 1000.0f, stepUs / 1000.0f, layerUs / 1000.0f, layersPainted * 1e6f / (micros() - countedFrom), (unsigned)treeSaved,
+            (unsigned)uxTaskGetStackHighWaterMark(gardener), (unsigned)uxTaskGetStackHighWaterMark(treeHelper), (int)grove->hill.s.count, (unsigned)grove->hill.knocked);
+      tickUs = stepUs = layerUs = layersPainted = 0;
       frames = lateFrames = slowestUs = workUs = drawUs = yearUs = mapUs = eraseUs = 0;
       countedFrom = micros();
       break;
@@ -1310,6 +1507,18 @@ void loop() {
       }
       memcpy(config.pet, rx, 3);  // stepPet() takes it from there
       if (h.arg != 1) showScreen(Show::PET);
+      reply("TDSP OK\n");
+      break;
+    case TREE:
+      if (h.len < 3 || h.len > 4 || rx[0] > 2) {
+        reply("TDSP ERR size\n");
+        break;
+      }
+      config.tree = rx[0];
+      if (rx[1]) newHill = true;
+      if (h.len == 4) ticksWanted = rx[3] * tree::YEAR;
+      if (rx[2] < tree::WEATHERS) weatherWanted = rx[2];
+      if (h.arg != 1) showScreen(Show::TREE);
       reply("TDSP OK\n");
       break;
     case TRICK:

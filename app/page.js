@@ -5,7 +5,7 @@ import { TooLong, marqueeMessage } from "./marquee.js";
 import { PALETTES } from "./palettes.js";
 
 const SETTLE = 1000; // ms without changes before the display saves them, as that makes it pause
-const NUMERIC = new Set(["speed", "points", "brightness", "rotation", "liquid_level", "liquid_boat", "stickman_objects", "maze_size", "maze_holes", "room_tree", "iridescent_detail", "iridescent_flow", "world_pace"]);
+const NUMERIC = new Set(["speed", "points", "brightness", "rotation", "liquid_level", "liquid_boat", "stickman_objects", "maze_size", "maze_holes", "room_tree", "iridescent_detail", "iridescent_flow", "world_pace", "tree_pace"]);
 
 const form = document.getElementById("form");
 const statusLine = document.getElementById("status");
@@ -89,6 +89,7 @@ function report(trouble) {
   statusLine.classList.toggle("bad", bad);
   decorateTricks();
   document.getElementById("boatless").hidden = !(tooOld.has("boat") && settings.liquid_boat);
+  plant.disabled = !display || tooOld.has("tree");
 }
 
 // ---- The display
@@ -142,6 +143,7 @@ async function configure() {
   await send("iridescent", "iridescent", PALETTES[s.palette], s.iridescent_detail, s.iridescent_flow);
   await send("world", "world", s.world_pace);
   await send("pet", "pet", s.pet_color);
+  await send("tree", "tree", s.tree_pace);
   const { text, points, color, background, rotation } = s;
   await send("marquee", "marquee", { text, points, color, background, rotation });
   if (problem()) return;
@@ -248,18 +250,35 @@ smaller.addEventListener("change", (e) => {
 });
 smaller.addEventListener("input", (e) => e.stopPropagation());
 
-// A world cannot be brought back, so it takes two clicks.
-let asking = 0;
-function ask(on) {
-  clearTimeout(asking);
-  asking = on ? setTimeout(ask, 5000, false) : 0;
-  renew.textContent = on ? "Click again to end this world" : "Begin a new world";
-  renew.classList.toggle("sure", on);
+// What cannot be brought back takes two clicks.
+function askTwice(button, question, go) {
+  const usual = button.textContent;
+  let asking = 0;
+  function ask(on) {
+    clearTimeout(asking);
+    asking = on ? setTimeout(ask, 5000, false) : 0;
+    button.textContent = on ? question : usual;
+    button.classList.toggle("sure", on);
+  }
+  button.addEventListener("click", () => {
+    if (asking) go();
+    ask(!asking);
+  });
 }
-renew.addEventListener("click", () => {
-  if (asking) renewing = true;
-  ask(!asking);
-});
+askTwice(renew, "Click again to end this world", () => { renewing = true; });
+
+// ---- The tree
+
+const plant = document.getElementById("plant");
+let planting = false;
+
+askTwice(plant, "Click again to lose this tree", () => { planting = true; });
+
+async function plantTree() {
+  if (!planting) return;
+  await display.newTree(settings.tree_pace);
+  planting = false;
+}
 
 // ms, over Bluetooth, where one takes a second or two. Meanwhile the room, which has no time to spare, misses some frames.
 const previewEvery = () => (settings.screen === "room" ? 15000 : 2000);
@@ -341,6 +360,7 @@ async function run() {
         await configure();
         if (!finishing) await askTrick();
         if (!finishing) await showChronicle();
+        if (!finishing) await plantTree();
         if (!finishing) await showPreview();
         if (saved && !finishing && await outgrown()) {
           await display.close();
@@ -354,6 +374,7 @@ async function run() {
       const lost = display;
       display = null;
       trick = null;
+      planting = false; // not some other time, when nobody expects it
       saved = false;
       clearPreview();
       await lost?.close();

@@ -118,6 +118,7 @@
       <label><input type="radio" name="screen" value="iridescent"><span>Iridescent</span></label>
       <label><input type="radio" name="screen" value="world"><span>World</span></label>
       <label><input type="radio" name="screen" value="pet"><span>Pet</span></label>
+      <label><input type="radio" name="screen" value="tree"><span>Tree</span></label>
     </fieldset>
 
     <div class="grid" data-screen="marquee" hidden>
@@ -236,6 +237,18 @@
     <div class="grid" data-screen="pet" hidden>
       <p class="full note">Blot is made of jelly. Press the display's BOOT button to stroke him, or hold it to squeeze him. Knock on the display and he comes to the glass; knock a rhythm and he knocks it back. Shaking makes him dizzy. Twist the display over and back twice for the next screen, as BOOT is his here.</p>
       <label class="color">Colour <input type="color" name="pet_color" value="#5adcbe"></label>
+    </div>
+
+    <div class="grid" data-screen="tree" hidden>
+      <p class="full note">A tree on a small hill, which grows through the seasons and whatever the weather brings, also while another screen is showing. Tilt the display for wind, or shake it for a gust. Knock on it to scare the animals away and bring down snow and acorns. A year has 16 days. While it has no power, time stands still.</p>
+      <label class="full">Pace
+        <select name="tree_pace">
+          <option value="1">A day every 4 minutes</option>
+          <option value="0" selected>A day every 2 minutes</option>
+          <option value="2">A day every 15 seconds</option>
+        </select>
+      </label>
+      <button type="button" class="full plain" id="plant">Plant a new tree</button>
     </div>
 
     <label class="range shared"><span>Brightness <output></output></span><input type="range" name="brightness" min="5" max="100" step="5" value="80" data-unit="%"></label>

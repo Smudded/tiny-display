@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The Tree</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alegreya:wght@500;700&family=Alegreya+Sans:wght@400;500;700&display=swap">
+<style>
+:root { color-scheme: light dark; --bg: light-dark(#dfe7d2, #161d16); --ink: light-dark(#22301d, #e4ead8); --quiet: light-dark(#4f5f48, #a3b098); --key: light-dark(#7b3a1b, #e59a5c); --on-key: light-dark(#fff6e9, #22130a); --soft: light-dark(#cbd8ba, #263126); --line: light-dark(#b4c4a2, #364436) }
+:root[data-theme=light] { color-scheme: light } :root[data-theme=dark] { color-scheme: dark }
+* { box-sizing: border-box; min-width: 0 }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 400 17px/1.4 "Alegreya Sans", system-ui, sans-serif }
+main { max-width: 1120px; margin: auto; padding: 16px; display: grid; gap: 20px }
+h1, h2 { font-family: Alegreya, Georgia, serif; font-weight: 700; margin: 0; text-wrap: balance }
+h1 { font-size: 40px; line-height: 1.05 }
+h2 { font-size: 20px; line-height: 1.2; margin-bottom: 8px }
+header p { margin: 4px 0 0; color: var(--quiet) }
+#now { color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums }
+#stage { display: grid; place-items: center; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; padding: 6px 0 22px }
+#stage:active { cursor: grabbing }
+/* The board: a black slab with the screen set into it, and its plug at the bottom. */
+#device { width: min(68vw, 330px); aspect-ratio: 196 / 350; position: relative; background: #121013; border-radius: 8% / 4.6%; box-shadow: inset 0 0 0 1.5px #3b363d, inset 0 2px 0 #59525c; will-change: transform; transform-origin: 50% 100% }
+#device::after { content: ""; position: absolute; left: 36%; right: 36%; bottom: -3.4%; height: 3.5%; background: linear-gradient(90deg, #8d8a90, #e4e2e6 35%, #a5a2a8); border-radius: 0 0 5px 5px }
+canvas { position: absolute; left: 6.1%; top: 3.4%; width: 87.8%; height: 91.4%; border-radius: 6% / 3.3%; background: #0a1228 }
+#panel { display: grid; gap: 22px; align-content: start }
+.row { display: grid; gap: 8px; grid-template-columns: repeat(4, minmax(0, 1fr)) }
+.row + .row { margin-top: 8px }
+.three { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+button { font: 500 16px/1.15 "Alegreya Sans", system-ui, sans-serif; color: var(--ink); background: var(--soft); border: 0; border-radius: 10px; min-height: 44px; padding: 6px 3px; cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: manipulation }
+@media (hover: hover) { button:hover { box-shadow: inset 0 0 0 1.5px var(--line) } }
+button:active, button[aria-pressed=true] { background: var(--key); color: var(--on-key) }
+:focus-visible { outline: 3px solid var(--key); outline-offset: 2px }
+dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; align-items: center }
+dt { color: var(--quiet) }
+dd { margin: 0 }
+.bar { height: 10px; border-radius: 5px; background: var(--soft); overflow: hidden }
+.bar i { display: block; height: 100%; width: 100%; background: var(--key); transform-origin: 0 50%; border-radius: 5px }
+#diary { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow-y: auto; border-top: 1px solid var(--line) }
+#diary li { display: grid; grid-template-columns: 124px minmax(0, 1fr); gap: 10px; padding: 7px 4px 7px 0; border-bottom: 1px solid var(--line) }
+#diary span { color: var(--quiet); font-variant-numeric: tabular-nums }
+#diary .great { font-weight: 700 }
+@media (min-width: 820px) {
+  main { grid-template-columns: minmax(300px, 5fr) minmax(0, 7fr); column-gap: 44px; padding: 28px; align-items: start }
+  #left { position: sticky; top: 28px }
+  #device { width: min(100%, (100vh - 90px) * .56, 460px) }
+}
+</style>
+</head>
+<body>
+<main>
+  <div id="left">
+    <div id="stage"><div id="device"><canvas id="screen" width="172" height="320" role="img" aria-label="A tree on a small hill, on a small display"></canvas></div></div>
+  </div>
+  <div id="panel">
+    <header>
+      <h1>The Tree</h1>
+      <p id="now">Starting</p>
+      <p>Tap the display to knock on it. Drag it sideways to tilt it, which makes wind.</p>
+    </header>
+    <section>
+      <h2>Time</h2>
+      <div class="row" id="pace"></div>
+      <div class="row" id="skip"></div>
+    </section>
+    <section>
+      <h2>Weather</h2>
+      <div class="row three" id="weather"></div>
+    </section>
+    <section>
+      <h2>The hill</h2>
+      <dl id="facts"></dl>
+    </section>
+    <section>
+      <h2>Diary</h2>
+      <ol id="diary"></ol>
+    </section>
+    <section>
+      <div class="row three">
+        <button id="knock">Knock</button>
+        <button id="shake">Shake</button>
+        <button id="fresh">New hill</button>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+{
+  const $ = (id) => document.getElementById(id);
+  const stage = $("stage"), device = $("device"), context = $("screen").getContext("2d");
+  // firmware/src/tree*.h, compiled for the browser by firmware/tools/preview_tree.sh.
+  const TREE = "@TREE@";
+  const FACTS = ["year", "season", "hour", "temp", "alive", "age", "generation", "height", "count", "soil", "sap", "sugar", "health", "arid", "harsh", "wild",
+    "birds", "squirrels", "owl", "woodpecker", "deer", "fox", "beetles", "caterpillars", "nest", "bees", "dry", "asked"];
+  const PACES = { Pause: 0, Slow: 1 / 240, Normal: 1 / 120, Fast: 1 / 15 };  // days of the hill in a second
+  const SKIPS = { "1 season": 4, "1 year": 16, "10 years": 160, "50 years": 800 };
+  const SEASONS = ["spring", "summer", "autumn", "winter"], TICKS = 96, YEAR = 1536;
+
+  let tree, pace = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : PACES.Normal;
+  let skipping = 0, skipBy = 0, owed = 0, told = 0, shown = 0;  // days to skip, and how many in a second
+  let flown = 0;  // events up to here happened while the years flew past, so only what matters is told
+  let grabbed = null, goal = 0, tilt = 0, jolt = 0;
+
+  const read = (at) => {
+    const bytes = new Uint8Array(tree.memory.buffer, at);
+    return new TextDecoder().decode(bytes.slice(0, bytes.indexOf(0)));
+  };
+  const facts = () => {
+    const f = new Float32Array(tree.memory.buffer, tree.facts(), FACTS.length);
+    return Object.fromEntries(FACTS.map((name, i) => [name, f[i]]));
+  };
+  const several = (n, one, many = one + "s") => (n > 1 ? `${n} ${many}` : `a ${one}`);
+  const list = (parts) => parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+  const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+  const partOfDay = (h) => h < 0.2 ? "night" : h < 0.3 ? "early morning" : h < 0.46 ? "morning" : h < 0.55 ? "midday" : h < 0.7 ? "afternoon" : h < 0.8 ? "evening" : "night";
+
+  const BARS = [["Water in the ground", "soil"], ["Water in the tree", "sap"], ["Sugar", "sugar"], ["Health", "health"]];
+  const bars = {}, lines = {};
+  for (const [name, key] of BARS) {
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = name;
+    dd.innerHTML = `<div class="bar" role="meter" aria-label="${name}" aria-valuemin="0" aria-valuemax="100"><i></i></div>`;
+    bars[key] = dd.firstChild;
+    $("facts").append(dt, dd);
+  }
+  for (const [name, key] of [["Tree", "tree"], ["Here now", "animals"], ["Kind of hill", "kind"]]) {
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = name;
+    lines[key] = dd;
+    $("facts").append(dt, dd);
+  }
+  const say = (element, text) => { if (element.textContent !== text) element.textContent = text; };
+
+  function tell() {
+    const f = facts(), season = SEASONS[Math.floor(f.season * 4) % 4];
+    say($("now"), `Year ${f.year + 1}, ${season}, ${partOfDay(f.hour)}. ${read(tree.weatherName(-1))}${f.dry ? " in a drought" : ""}, ${Math.round(f.temp)} °C`);
+    for (const [key, bar] of Object.entries(bars)) {
+      const v = Math.max(0, Math.min(1, key === "soil" || f.alive ? f[key] : 0));
+      bar.firstChild.style.transform = `scaleX(${v})`;
+      bar.setAttribute("aria-valuenow", Math.round(v * 100));
+    }
+    const nth = f.generation > 1 ? `, number ${f.generation} on this hill` : "";
+    say(lines.tree, !f.count ? "None. Its seedlings have the light now" : f.alive ? `${f.age ? several(f.age, "year").replace("a year", "1 year") : "Less than a year"} old${nth}` : `Dead, but still standing${nth}`);
+    const here = [];
+    if (f.birds) here.push(several(f.birds, "songbird") + (f.nest ? (f.nest > 2.3 ? " with chicks" : " with a nest") : ""));
+    if (f.squirrels) here.push(several(f.squirrels, "squirrel"));
+    if (f.owl) here.push("an owl");
+    if (f.woodpecker) here.push("a woodpecker");
+    if (f.deer) here.push(several(f.deer, "deer", "deer"));
+    if (f.fox > 0) here.push("a fox");
+    if (f.bees > 0.05) here.push("bees");
+    if (f.caterpillars > 0.12) here.push("caterpillars");
+    if (f.beetles > 0.1) here.push("bark beetles");
+    say(lines.animals, here.length ? capital(list(here)) : "Nobody");
+    const kind = [f.arid > 0.33 ? "dry" : f.arid < -0.33 ? "wet" : "", f.harsh > 0.33 ? "with late frosts" : f.harsh < -0.33 ? "with mild springs" : "", f.wild > 0.33 ? "with many deer" : f.wild < -0.33 ? "with few deer" : ""];
+    const extras = kind.slice(1).filter(Boolean);
+    say(lines.kind, capital([kind[0], list(extras.map((t, i) => i ? t.replace("with ", "") : t))].filter(Boolean).join(", ")) || "Ordinary");
+
+    const count = tree.eventCount();
+    if (count - told > 256) told = count - 256;
+    for (; told < count; told++) {
+      const weight = tree.eventWeight(told);
+      if (weight < (told < flown ? 3 : 2)) continue;
+      const tick = tree.eventTick(told), li = document.createElement("li"), when = document.createElement("span"), what = document.createElement("div");
+      when.textContent = `Year ${Math.floor(tick / YEAR) + 1}, ${SEASONS[Math.floor(tick % YEAR * 4 / YEAR)]}`;
+      what.textContent = read(tree.eventText(told));
+      if (weight > 3) what.className = "great";
+      li.append(when, what);
+      $("diary").prepend(li);
+      if ($("diary").childElementCount > 150) $("diary").lastChild.remove();
+    }
+  }
+
+  function show() {
+    const pixels = new Uint8ClampedArray(tree.memory.buffer, tree.draw(), 172 * 320 * 4);
+    context.putImageData(new ImageData(pixels, 172, 320), 0, 0);
+  }
+
+  let last = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const passed = (now - last) / 1000, dt = Math.min(0.05, passed);
+    last = now;
+    tilt += (goal - tilt) * Math.min(1, passed * 9);
+    jolt = Math.max(0, jolt - passed * 1.4);
+    device.style.transform = `rotate(${(tilt * 24 + 5 * jolt * Math.sin(jolt * 40)).toFixed(3)}deg)`;
+    if (Math.abs(tilt) > 0.02) tree.blow(tilt * 1.3);
+    if (skipping > 0) {
+      // Far ahead it goes by whole years, so that it does not flicker between summer and winter.
+      const unit = skipping >= 32 ? 16 : 1;
+      owed = Math.min(owed + skipBy * passed, 200);
+      const days = Math.min(Math.floor(owed / unit), Math.floor(skipping / unit)) * unit;
+      if (days) tree.skip(days);
+      owed -= days;
+      skipping -= days;
+      if (skipping > 16) flown = tree.eventCount();
+    }
+    if (pace || skipping > 0) tree.step(dt, pace);
+    if (!pace && !skipping && !shown) return;
+    shown = pace || skipping ? 1 : 0;
+    show();
+    if (now - tellAt > 250) tellAt = now, tell();
+  }
+  let tellAt = 0;
+
+  function button(into, name, act) {
+    const b = document.createElement("button");
+    b.textContent = name;
+    b.addEventListener("click", () => act(b));
+    $(into).append(b);
+    return b;
+  }
+  for (const [name, days] of Object.entries(PACES)) {
+    const b = button("pace", name, () => {
+      pace = days;
+      for (const other of $("pace").children) other.setAttribute("aria-pressed", other === b);
+    });
+    b.setAttribute("aria-pressed", days === pace);
+  }
+  for (const [name, days] of Object.entries(SKIPS)) button("skip", "+ " + name, () => { skipping = Math.max(0, skipping) + days; skipBy = Math.max(8, skipping / 3); });
+
+  // Something was done to it, so it has to be seen even if time stands still.
+  const act = (what) => { what(); if (!pace) { tree.step(0.02, 0); shown = 1; } };
+  const knock = () => act(() => { tree.knock(); jolt = 0.25; });
+  $("knock").addEventListener("click", knock);
+  $("shake").addEventListener("click", () => act(() => { tree.shake(); jolt = 1; }));
+  $("fresh").addEventListener("click", () => begin());
+
+  stage.addEventListener("pointerdown", (e) => {
+    if (grabbed) return;
+    stage.setPointerCapture(e.pointerId);
+    grabbed = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, on: device.contains(e.target) };
+  });
+  stage.addEventListener("pointermove", (e) => {
+    if (grabbed?.id !== e.pointerId) return;
+    const x = e.clientX - grabbed.x;
+    if (!grabbed.moved && Math.hypot(x, e.clientY - grabbed.y) < 7) return;
+    grabbed.moved = true;
+    goal = Math.max(-1, Math.min(1, x / 130));
+  });
+  const letGo = (e) => {
+    if (grabbed?.id !== e.pointerId) return;
+    if (!grabbed.moved && grabbed.on && e.type === "pointerup") knock();
+    grabbed = null;
+    goal = 0;
+  };
+  stage.addEventListener("pointerup", letGo);
+  stage.addEventListener("pointercancel", letGo);
+
+  function begin(seed = Date.now() >>> 0) {
+    tree.begin(seed);
+    told = flown = skipping = 0;
+    $("diary").replaceChildren();
+    tree.step(0.05, 0);
+    show();
+    tell();
+  }
+
+  const bytes = Uint8Array.from(atob(TREE), (c) => c.charCodeAt(0));
+  WebAssembly.instantiate(bytes, { env: { sinf: Math.sin, cosf: Math.cos, expf: Math.exp, powf: Math.pow } }).then(({ instance }) => {
+    tree = instance.exports;
+    for (let i = 0; read(tree.weatherName(i)); i++) button("weather", read(tree.weatherName(i)), () => act(() => tree.ask(i)));
+    const seed = Number(new URLSearchParams(location.search).get("hill"));
+    begin(seed || undefined);
+    requestAnimationFrame((now) => { last = now; frame(now); });
+  }).catch((e) => say($("now"), `It cannot run in this browser: ${e.message}`));
+}
+</script>
+</body>
+</html>

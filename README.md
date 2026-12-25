@@ -6,11 +6,11 @@ Uses a Waveshare ESP32-S3-LCD-1.47B (172x320, ST7789) as a small USB display.
 ## App
 
 A Mac app for editing what the display shows: a scrolling marquee, a liquid, a stick figure trying to stand up
-straight, a marble maze, a room behind the glass, an iridescent film, a small world with a history of its own, or a pet made of jelly. Plug the display in and change things; the app says when they are saved and it is safe to unplug.
+straight, a marble maze, a room behind the glass, an iridescent film, a small world with a history of its own, a pet made of jelly, or a tree that grows on a hill. Plug the display in and change things; the app says when they are saved and it is safe to unplug.
 The display runs all of this by itself, and comes back with it whenever it gets power, from a computer or a charger.
 
 To change what it shows without a computer, press its BOOT button for the next screen or RESET for the one before. The
-order is marquee, liquid, stick figure, maze, room, iridescent, world, pet. Twisting the display over and back twice, quickly, as if turning a key, also
+order is marquee, liquid, stick figure, maze, room, iridescent, world, pet, tree. Twisting the display over and back twice, quickly, as if turning a key, also
 moves on to the next. The display remembers the choice, and the app follows it. While the pet is showing, BOOT is a hand
 that strokes him, so leave him with a twist or RESET.
 
@@ -75,6 +75,14 @@ a page of him, which needs clang and lld:
 
 ```sh
 firmware/tools/preview_pet.sh /tmp/pet.html
+```
+
+The tree grows from a seedling, in years of 16 days, and what becomes of it depends on the weather, the seasons, the soil
+and the animals. Tilt the display for wind, shake it for a gust, and knock on it to scare the animals and bring down snow and
+acorns. It is in `firmware/src/tree.h`, and there is a page to watch it on, where the years can fly past:
+
+```sh
+firmware/tools/preview_tree.sh /tmp/tree.html
 ```
 
 ```sh
