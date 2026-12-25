@@ -139,9 +139,19 @@
     </div>
 
     <div class="grid" data-screen="liquid" hidden>
-      <p class="full note">Tilt or shake the display to move the liquid.</p>
+      <p class="full note">Tilt or shake the display to move the liquid, and whatever floats in it.</p>
       <label class="range"><span>Amount <output></output></span><input type="range" name="liquid_level" min="5" max="70" step="5" value="40" data-unit="%"></label>
+      <label>Boat
+        <select name="liquid_boat">
+          <option value="0">None</option>
+          <option value="1">Row boat</option>
+          <option value="2">Sail boat</option>
+          <option value="3">Cruise ship</option>
+          <option value="4">Yellow submarine</option>
+        </select>
+      </label>
       <label class="color">Colour <input type="color" name="liquid_color" value="#1e90ff"></label>
+      <p class="full note" id="boatless" hidden>The display needs its new firmware for boats.</p>
     </div>
 
     <div class="grid" data-screen="stickman" hidden>

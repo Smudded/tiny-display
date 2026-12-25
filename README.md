@@ -28,6 +28,9 @@ and the preview in the app is slower over Bluetooth. If pairing goes wrong, for 
 Bluetooth settings of the computer or phone and connect again. macOS asks whether the app may use Bluetooth, and asks again
 for every new build, as it is not signed by a known developer. The other end of the connection is `firmware/src/ble.h`.
 
+The liquid can have a boat in it: a row boat, a sail boat, a cruise ship or a yellow submarine. It rides the waves,
+capsizes when you overdo it, and rights itself again. Without a choice there is none.
+
 In the maze, hold the display flat, like a tray, and tilt it to roll the marble to the green target. Holes send it back to
 the start, and are only ever in dead ends. Every maze is new.
 
@@ -115,6 +118,7 @@ what the display shows, except for which screen, which both take from the displa
 .venv/bin/python tinydisplay.py clock
 .venv/bin/python tinydisplay.py --rotate 90 marquee "hello" --speed 120
 .venv/bin/python tinydisplay.py liquid --color "#ff5a1f" --level 50
+.venv/bin/python tinydisplay.py liquid --boat submarine   # or row, sail, cruise
 .venv/bin/python tinydisplay.py stickman --objects 8
 .venv/bin/python tinydisplay.py trick fireworks
 .venv/bin/python tinydisplay.py maze --size 3 --holes 6

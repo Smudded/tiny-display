@@ -26,6 +26,7 @@
 #include <utility>
 
 #include "ble.h"
+#include "boat.h"
 #include "imu.h"
 #include "iridescent.h"
 #include "liquid.h"
@@ -130,6 +131,7 @@ enum Cmd : uint8_t {
   CHRONICLE = 15,   // reply line is followed by text, see sendChronicle(); arg: 1 for smaller events too
   TRICK = 16,       // arg: what the stick figure should do now, see stickman::Trick
   PET = 17,         // payload: red, green, blue of the pet (*)
+  BOAT = 18,        // payload: what floats in the liquid, see boat::Kind (*)
 };
 // (*) also shows that screen, unless arg is 1
 
@@ -157,7 +159,8 @@ struct Frame {
     maze::View game;
     const iridescent::View *film;
   };
-  Frame() : kind(Show::LIQUID), field() {}
+  boat::View boat;  // in the liquid
+  Frame() : kind(Show::LIQUID), field(), boat() {}
 };
 
 static Frame *snapshot;  // the frame that sendSnapshot() is drawing again
@@ -204,6 +207,7 @@ enum class Owner { LIQUID, ROOM, OTHER };  // of what is in there; the others ke
 static Owner owner = Owner::LIQUID;
 static std::atomic<bool> roomWanted, roomCopied;  // ask for a copy of the room in pixels; and it is being made
 static liquid::Palette palette;
+static boat::Simulation vessel;
 static stickman::Simulation figure;
 static stickman::Painter painter;
 static pet::Simulation *blot;
@@ -374,6 +378,7 @@ static void applyConfig() {
   parlour.set(r[0], r[1], r[2], r[3]);
   film.set(i, i[18], i[19]);
   if (config.world[0] > 3) config.world[0] = 1;
+  if (config.boat >= boat::KINDS) config.boat = boat::NONE;
   xSemaphoreGive(lock);
 }
 
@@ -488,7 +493,10 @@ static void render(const Frame &f, int y0, int y1, int step, uint16_t *out) {
   else if (f.kind == Show::STICKMAN || f.kind == Show::WORLD || f.kind == Show::PET) copyRows(f.painted, y0, y1, step, out);
   else if (f.kind == Show::MAZE) labyrinth.render(f.game, y0, y1, step, out);
   else if (f.kind == Show::IRIDESCENT) film.render(*f.film, y0, y1, step, out);
-  else palette.render(f.field, y0, y1, step, out);
+  else {
+    palette.render(f.field, y0, y1, step, out);
+    boat::Painter(f.boat, y0, y1, step, out).paint(f.field, palette);
+  }
 }
 
 static void sendSnapshot() {
@@ -726,6 +734,8 @@ static __attribute__((noinline)) void stepLiquid(float dt, float gx, float gy) {
   water.setLevel(config.liquid[3]);
   water.step(dt, gx, gy);
   water.draw(back->field);
+  vessel.step(dt, (boat::Kind)config.boat, gx, gy, water, back->field);
+  vessel.draw(back->boat);
 }
 
 static_assert(WORK_ROWS == world::Scene::STRIP, "they share it");
@@ -1242,6 +1252,15 @@ void loop() {
       memcpy(h.cmd == LIQUID ? config.liquid : config.stickman, rx, 4);
       applyConfig();
       if (h.arg != 1) showScreen(h.cmd == LIQUID ? Show::LIQUID : Show::STICKMAN);
+      reply("TDSP OK\n");
+      break;
+    case BOAT:
+      if (h.len != 1 || rx[0] >= boat::KINDS) {
+        reply("TDSP ERR size\n");
+        break;
+      }
+      config.boat = rx[0];  // stepLiquid() takes it from there
+      if (h.arg != 1) showScreen(Show::LIQUID);
       reply("TDSP OK\n");
       break;
     case MAZE:

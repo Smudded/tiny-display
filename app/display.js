@@ -4,7 +4,7 @@ import { bluetoothPort, forgetBluetooth } from "./bluetooth.js";
 
 export const USB_ID = { usbVendorId: 0x303a, usbProductId: 0x1001 }; // Espressif USB serial/JTAG
 export const BLOCK = 64, MAX_MESSAGE = 3_000_000; // as in firmware/src/marquee.h
-const INFO = 0, BACKLIGHT = 3, LIQUID = 4, SNAPSHOT = 5, STICKMAN = 6, MARQUEE = 7, SPEED = 8, SAVE = 9, SHOW = 10, MAZE = 11, ROOM = 12, IRIDESCENT = 13, WORLD = 14, CHRONICLE = 15, TRICK = 16, PET = 17;
+const INFO = 0, BACKLIGHT = 3, LIQUID = 4, SNAPSHOT = 5, STICKMAN = 6, MARQUEE = 7, SPEED = 8, SAVE = 9, SHOW = 10, MAZE = 11, ROOM = 12, IRIDESCENT = 13, WORLD = 14, CHRONICLE = 15, TRICK = 16, PET = 17, BOAT = 18;
 const KEEP = 1; // passes on what a screen looks like without showing it
 const SCREENS = { liquid: 1, stickman: 2, marquee: 3, maze: 4, room: 5, iridescent: 6, world: 7, pet: 8 };
 // What the stick figure can be asked to do, as in firmware/src/stickman.h
@@ -164,6 +164,7 @@ export class Display {
   info(timeout) { return this.#command(INFO, { timeout }); }
   brightness(percent) { return this.#command(BACKLIGHT, { arg: Math.round(percent * 2.55) }); }
   liquid(color, level) { return this.#command(LIQUID, { arg: KEEP, payload: Uint8Array.of(...rgb(color), level) }); }
+  boat(kind) { return this.#command(BOAT, { arg: KEEP, payload: Uint8Array.of(kind) }); } // see firmware/src/boat.h
   stickman(color, objects) { return this.#command(STICKMAN, { arg: KEEP, payload: Uint8Array.of(...rgb(color), objects) }); }
   trick(name) { return this.#command(TRICK, { arg: TRICKS[name] }); }
   maze(color, size, holes) { return this.#command(MAZE, { arg: KEEP, payload: Uint8Array.of(...rgb(color), size, holes) }); }

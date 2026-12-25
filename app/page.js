@@ -5,7 +5,7 @@ import { TooLong, marqueeMessage } from "./marquee.js";
 import { PALETTES } from "./palettes.js";
 
 const SETTLE = 1000; // ms without changes before the display saves them, as that makes it pause
-const NUMERIC = new Set(["speed", "points", "brightness", "rotation", "liquid_level", "stickman_objects", "maze_size", "maze_holes", "room_tree", "iridescent_detail", "iridescent_flow", "world_pace"]);
+const NUMERIC = new Set(["speed", "points", "brightness", "rotation", "liquid_level", "liquid_boat", "stickman_objects", "maze_size", "maze_holes", "room_tree", "iridescent_detail", "iridescent_flow", "world_pace"]);
 
 const form = document.getElementById("form");
 const statusLine = document.getElementById("status");
@@ -88,6 +88,7 @@ function report(trouble) {
   if (statusLine.textContent !== message) statusLine.textContent = message;
   statusLine.classList.toggle("bad", bad);
   decorateTricks();
+  document.getElementById("boatless").hidden = !(tooOld.has("boat") && settings.liquid_boat);
 }
 
 // ---- The display
@@ -134,6 +135,7 @@ async function configure() {
   await send("speed", "speed", s.speed);
   // All of them, as a twist can bring up any.
   await send("liquid", "liquid", s.liquid_color, s.liquid_level);
+  await send("boat", "boat", s.liquid_boat);
   await send("stickman", "stickman", s.stickman_color, s.stickman_objects);
   await send("maze", "maze", s.maze_color, s.maze_size, s.maze_holes);
   await send("room", "room", s.room_color, s.room_tree);

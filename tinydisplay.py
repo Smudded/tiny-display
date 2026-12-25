@@ -26,7 +26,8 @@ from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps, ImageSequence
 from serial.tools import list_ports
 
 WIDTH, HEIGHT = 172, 320
-INFO, RAW, ZLIB, BACKLIGHT, LIQUID, SNAPSHOT, STICKMAN, MARQUEE, SPEED, SAVE, SHOW, MAZE, ROOM, IRIDESCENT, WORLD, CHRONICLE, TRICK, PET = range(18)
+INFO, RAW, ZLIB, BACKLIGHT, LIQUID, SNAPSHOT, STICKMAN, MARQUEE, SPEED, SAVE, SHOW, MAZE, ROOM, IRIDESCENT, WORLD, CHRONICLE, TRICK, PET, BOAT = range(19)
+BOATS = ("none", "row", "sail", "cruise", "submarine")  # as in firmware/src/boat.h
 # What the stick figure can be asked to do, as in firmware/src/stickman.h
 TRICKS = dict(walk=1, stretch=2, fist=3, gum=4, bubbles=5, soccer=6, paddle=7, dog=8, throw=9, trip=10, lift=16, turn=17, paint=18,
               hat=19, fireworks=20, rainbow=21, butterflies=22, nova=23, glow=24)
@@ -123,9 +124,10 @@ class TinyDisplay:
     def brightness(self, percent):
         self._command(BACKLIGHT, arg=round(max(0, min(100, percent)) * 255 / 100))
 
-    def liquid(self, color="#1e90ff", level=40):
-        """Switch to the board's own liquid simulation; level is how full the box is, 0 to 70 percent."""
+    def liquid(self, color="#1e90ff", level=40, boat="none"):
+        """Switch to the board's own liquid simulation; level is how full the box is, 0 to 70 percent, boat one of BOATS."""
         self._last = None
+        self._command(BOAT, arg=1, payload=bytes((BOATS.index(boat),)))
         self._command(LIQUID, payload=bytes((*ImageColor.getrgb(color)[:3], level)))
 
     def stickman(self, color="#f4f1e8", objects=5):
@@ -352,6 +354,7 @@ def main():
     p = sub.add_parser("liquid", help="show the liquid simulation")
     p.add_argument("--color", default="#1e90ff")
     p.add_argument("--level", type=int, default=40, choices=range(0, 71), metavar="0-70")
+    p.add_argument("--boat", default="none", choices=BOATS)
     p = sub.add_parser("stickman", help="show a stick figure trying to stand up straight")
     p.add_argument("--color", default="#f4f1e8")
     p.add_argument("--objects", type=int, default=5, choices=range(0, 9), metavar="0-8")
@@ -396,7 +399,7 @@ def main():
                 d.speed(args.speed)
                 d.marquee(marquee_image(args.text, d.size, args.points, args.color, args.background))
             elif args.command == "liquid":
-                d.liquid(args.color, args.level)
+                d.liquid(args.color, args.level, args.boat)
             elif args.command == "stickman":
                 d.stickman(args.color, args.objects)
             elif args.command == "trick":

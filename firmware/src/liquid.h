@@ -56,6 +56,25 @@ class Simulation {
     fromGrid();
   }
 
+  // For what floats in it; x and y in cells. How fast the liquid flows there, in cells/s:
+  void flow(float x, float y, float &fx, float &fy) const {
+    const int c = cellAt(x, y);
+    fx = fy = 0;
+    if (!occupied(c)) return;
+    fx = (u[c] + u[c + 1]) * 0.5f;
+    fy = (v[c] + v[c + NX]) * 0.5f;
+  }
+
+  // Drag the liquid in that cell along, by share of the difference in speed.
+  void nudge(float x, float y, float toX, float toY, float share) {
+    const int c = cellAt(x, y);
+    for (int k = first[c]; k < first[c + 1]; k++) {
+      const int i = order[k];
+      vx[i] += (toX - vx[i]) * share;
+      vy[i] += (toY - vy[i]) * share;
+    }
+  }
+
   void draw(Field &out) {
     memset(amount, 0, sizeof amount);
     for (int i = 0; i < count; i++) {
@@ -286,6 +305,11 @@ class Simulation {
       }
   }
 
+  static int cellAt(float x, float y) {
+    const int cx = x < 1 ? 1 : x >= IN_X ? IN_X : (int)x, cy = y < 1 ? 1 : y >= IN_Y ? IN_Y : (int)y;
+    return cy * NX + cx;
+  }
+
   bool occupied(int c) const { return first[c + 1] > first[c]; }
 
   static void foldRows(float *f) {
@@ -414,6 +438,7 @@ class Palette {
  public:
   // swapBytes gives big-endian pixels, which is what the display controller takes.
   void set(uint8_t r, uint8_t g, uint8_t b, bool swapBytes = false) {
+    swap = swapBytes;
     const float base[3] = {r / 255.0f, g / 255.0f, b / 255.0f};
     for (int a = 0; a < 256; a++) {
       const float level = a / 128.0f;
@@ -429,6 +454,9 @@ class Palette {
       color[a] = swapBytes ? c << 8 | c >> 8 : c;
     }
   }
+
+  // As RGB565, without swapped bytes.
+  uint16_t at(int amount) const { return swap ? (uint16_t)(color[amount] << 8 | color[amount] >> 8) : color[amount]; }
 
   // Draw screen rows y0 to y1 as RGB565, taking every step-th pixel in both directions.
   void render(const Field &f, int y0, int y1, int step, uint16_t *out) const {
@@ -450,6 +478,7 @@ class Palette {
 
  private:
   uint16_t color[256];
+  bool swap = false;
 
   static float ramp(float x, float from, float to) {
     const float t = (x - from) / (to - from);

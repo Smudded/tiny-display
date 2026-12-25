@@ -20,7 +20,7 @@ struct Config {
   uint8_t iridescent[20];
   uint8_t world[2];
   uint8_t pet[3];
-  uint8_t unused3 = 0;
+  uint8_t boat = 0;  // was unused, and 0, before there were boats
 
   bool operator==(const Config &o) const { return memcmp(this, &o, sizeof o) == 0; }
 };
