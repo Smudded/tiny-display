@@ -4,9 +4,9 @@ import { bluetoothPort, forgetBluetooth } from "./bluetooth.js";
 
 export const USB_ID = { usbVendorId: 0x303a, usbProductId: 0x1001 }; // Espressif USB serial/JTAG
 export const BLOCK = 64, MAX_MESSAGE = 3_000_000; // as in firmware/src/marquee.h
-const INFO = 0, BACKLIGHT = 3, LIQUID = 4, SNAPSHOT = 5, STICKMAN = 6, MARQUEE = 7, SPEED = 8, SAVE = 9, SHOW = 10, MAZE = 11, ROOM = 12, IRIDESCENT = 13, WORLD = 14, CHRONICLE = 15, TRICK = 16, PET = 17, BOAT = 18, TREE = 19;
+const INFO = 0, BACKLIGHT = 3, LIQUID = 4, SNAPSHOT = 5, STICKMAN = 6, MARQUEE = 7, SPEED = 8, SAVE = 9, SHOW = 10, MAZE = 11, ROOM = 12, IRIDESCENT = 13, TRICK = 16, PET = 17, BOAT = 18, TREE = 19;
 const KEEP = 1; // passes on what a screen looks like without showing it
-const SCREENS = { liquid: 1, stickman: 2, marquee: 3, maze: 4, room: 5, iridescent: 6, world: 7, pet: 8, tree: 9 };
+const SCREENS = { liquid: 1, stickman: 2, marquee: 3, maze: 4, room: 5, iridescent: 6, pet: 8, tree: 9 };
 // What the stick figure can be asked to do, as in firmware/src/stickman.h
 const TRICKS = {
   walk: 1, stretch: 2, fist: 3, gum: 4, bubbles: 5, soccer: 6, paddle: 7, dog: 8, throw: 9, trip: 10,
@@ -193,25 +193,9 @@ export class Display {
     return this.#command(IRIDESCENT, { arg: KEEP, payload: Uint8Array.of(...colors.flatMap(rgb), detail, flow) });
   }
   pet(color) { return this.#command(PET, { arg: KEEP, payload: Uint8Array.of(...rgb(color)) }); }
-  // pace: 0 is a year a minute, 3 is as fast as it can.
-  world(pace) { return this.#command(WORLD, { arg: KEEP, payload: Uint8Array.of(pace, 0) }); }
-  newWorld(pace) { return this.#command(WORLD, { arg: KEEP, payload: Uint8Array.of(pace, 1) }); }
-
   // pace: a day in 2 minutes (0), 4 minutes (1) or 15 seconds (2). The last byte leaves the weather alone.
   tree(pace) { return this.#command(TREE, { arg: KEEP, payload: Uint8Array.of(pace, 0, 255) }); }
   newTree(pace) { return this.#command(TREE, { arg: KEEP, payload: Uint8Array.of(pace, 1, 255) }); }
-
-  // How the world is doing, and what has happened there, oldest first.
-  async chronicle(all) {
-    const size = Number(await this.#command(CHRONICLE, { arg: all ? 1 : 0 }));
-    const data = await this.#take((r) => (r.length >= size ? size : 0), performance.now() + (this.wireless ? 15000 : 2000));
-    const [now, ...events] = new TextDecoder().decode(data).trimEnd().split("\n").map((line) => line.split("\t"));
-    const [year, people, nations, age] = now.map(Number);
-    return {
-      year, people: people * 100, nations, age, largest: now[4],
-      events: events.map(([when, weight, text]) => ({ year: Number(when), weight: Number(weight), text })),
-    };
-  }
 
   speed(pixelsPerSecond) { return this.#command(SPEED, { payload: Uint8Array.of(pixelsPerSecond & 255, pixelsPerSecond >> 8) }); }
   marquee(message) { return this.#command(MARQUEE, { arg: KEEP, payload: message }); }

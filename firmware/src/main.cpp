@@ -3,7 +3,7 @@
 // Shows either pixels sent by the host over USB serial (see tinydisplay.py) or something of its
 // own: a scrolling message, or something that follows the motion sensor, which is a liquid, a stick
 // figure trying to stand up straight, a marble maze, a room behind the glass, an iridescent film, a
-// small world that makes its own history, a pet made of jelly or a tree on a hill. The host can have this
+// pet made of jelly or a tree on a hill. The host can have this
 // setup saved in flash, and the display then comes back with it whenever it gets power, with or without a
 // host. The BOOT button moves on to the next of these screens, and the RESET button to the one before.
 // Only the pet has the BOOT button to himself: there it is a hand that strokes him.
@@ -39,9 +39,8 @@
 #include "stickman.h"
 #include "store.h"
 #include "tree_scene.h"
+#include "tree_store.h"
 #include "version.h"
-#include "world_scene.h"
-#include "world_store.h"
 
 static constexpr int WIDTH = 172, HEIGHT = 320;
 static constexpr int BOOT_BUTTON = 0;  // low while pressed
@@ -130,8 +129,7 @@ enum Cmd : uint8_t {
   MAZE = 11,      // payload: red, green, blue of the marble, size 1 to 5, number of holes (*)
   ROOM = 12,      // payload: red, green, blue of the wallpaper, 1 for a Christmas tree or 0 (*)
   IRIDESCENT = 13,  // payload: red, green, blue of 6 colours, detail 1 to 5, flow 0 to 10 (*)
-  WORLD = 14,       // payload: pace 0 to 3, see PACES; 1 to begin a new world or 0 (*)
-  CHRONICLE = 15,   // reply line is followed by text, see sendChronicle(); arg: 1 for smaller events too
+  // 14 and 15 were for a small world, until version 7.
   TRICK = 16,       // arg: what the stick figure should do now, see stickman::Trick
   PET = 17,         // payload: red, green, blue of the pet (*)
   BOAT = 18,        // payload: what floats in the liquid, see boat::Kind (*)
@@ -150,10 +148,11 @@ static size_t messageLen = 0;
 static uint32_t messageCrc = 0;
 static bool messageStored = false;  // whether flash holds the same one
 
-enum class Show : uint8_t { HOST, LIQUID, STICKMAN, MARQUEE, MAZE, ROOM, IRIDESCENT, WORLD, PET, TREE };  // stored in flash
+// Stored in flash, so 7 stays free: there was a small world.
+enum class Show : uint8_t { HOST, LIQUID, STICKMAN, MARQUEE, MAZE, ROOM, IRIDESCENT, PET = 8, TREE };
 
 // What simulateTask hands over to be drawn. The pixels are made on the way to the display, except
-// those of the stick figure, the pet, the world and the tree: that takes too long. Of the room there is
+// those of the stick figure, the pet and the tree: that takes too long. Of the room there is
 // only one, see drawRoom().
 struct Frame {
   Show kind;
@@ -207,7 +206,6 @@ struct TreeMemory {
 static union Shared {
   liquid::Simulation water;
   RoomMemory room;
-  alignas(4) uint16_t strip[WIDTH * WORK_ROWS];  // for the world
   alignas(4) uint16_t figure[2][WIDTH * WORK_ROWS];  // for the stick figure, one for each processor
   PetMemory pet;
   TreeMemory tree;
@@ -222,7 +220,7 @@ static boat::Simulation vessel;
 static stickman::Simulation figure;
 static stickman::Painter painter;
 static pet::Simulation *blot;
-static uint16_t *paintings[2];  // for the stick figure, the pet, the world and the tree; the iridescent film keeps its views there too
+static uint16_t *paintings[2];  // for the stick figure, the pet and the tree; the iridescent film keeps its views there too
 static_assert(sizeof(iridescent::View) <= FRAME_BYTES, "paintings");
 static iridescent::Film film;
 static marquee::Strip strip;
@@ -232,37 +230,14 @@ static uint8_t *roomBaked;
 static room::Canvas::Slow *roomSlow;
 extern const uint8_t ROOM_START[] asm("_binary_src_room_bin_start"), ROOM_END[] asm("_binary_src_room_bin_end");
 
-// The world goes on whichever screen is showing: historyTask works out its years and paints its map,
-// in the time that nothing else needs.
-struct WorldMemory {
-  world::World world;
-  world::World::Scratch scratch;
-  uint16_t map[WIDTH * HEIGHT], next[WIDTH * HEIGHT];  // as it is seen, and to be taken over
-  world::View view;                                    // paints next
-  world::Life life;                                    // that goes with next
-  uint8_t clouds[world::Scene::CLOUD_BYTES];
-  uint8_t letters[WIDTH * world::CAPTION_H];
-  uint8_t sector[world_store::SECTOR];
-};
-static WorldMemory *globe;
-static world::Scene scene;           // only simulateTask touches it
-static SemaphoreHandle_t worldLock;  // held while a year passes
-static constexpr uint32_t PACES[] = {60000, 10000, 2000, 200};  // ms per year
-static std::atomic<bool> nextReady, lettersReady;  // set by historyTask, cleared by simulateTask when it is done with them
-static int lettersHeight;
-static std::atomic<bool> newWorld, quakeWanted, windWanted, rumble;
-static float windToX, windToY;
-static uint32_t worldSaved;  // count of the last save, 0 if there is none
-static volatile uint32_t yearUs, mapUs, eraseUs;  // the longest each took
-
-// The hill also goes on whichever screen is showing: treeTask makes its time pass, and paints the tree
+// The hill goes on whichever screen is showing: treeTask makes its time pass, and paints the tree
 // as the wind bends it, in the time that nothing else needs.
 struct Grove {
   tree::Hill hill;
   uint16_t layers[2][WIDTH * HEIGHT];  // as it is seen, and to be taken over
   uint16_t ground[tree::View::GROUND_ROOM];
   tree::Look looks[2];                 // that go with the layers
-  uint8_t sector[world_store::SECTOR];
+  uint8_t sector[tree_store::SECTOR];
 };
 static Grove *grove;
 static SemaphoreHandle_t hillLock;  // held while time passes there
@@ -424,7 +399,6 @@ static void applyConfig() {
   labyrinth.setLayout(m[3], m[4]);
   parlour.set(r[0], r[1], r[2], r[3]);
   film.set(i, i[18], i[19]);
-  if (config.world[0] > 3) config.world[0] = 1;
   if (config.boat >= boat::KINDS) config.boat = boat::NONE;
   if (config.tree > 2) config.tree = 0;
   xSemaphoreGive(lock);
@@ -432,7 +406,7 @@ static void applyConfig() {
 
 // Returns false if there is nothing to show there.
 static bool showScreen(Show screen) {
-  if (screen == Show::HOST || screen > Show::TREE || (screen == Show::MARQUEE && !messageLen)) return false;
+  if (screen == Show::HOST || (uint8_t)screen == 7 || screen > Show::TREE || (screen == Show::MARQUEE && !messageLen)) return false;
   config.show = (uint8_t)screen;
   show = screen;
   return true;
@@ -440,7 +414,7 @@ static bool showScreen(Show screen) {
 
 // by: 1 for the next screen, -1 for the one before.
 static void changeScreen(int by) {
-  static const Show ORDER[] = {Show::MARQUEE, Show::LIQUID, Show::STICKMAN, Show::MAZE, Show::ROOM, Show::IRIDESCENT, Show::WORLD, Show::PET, Show::TREE};
+  static const Show ORDER[] = {Show::MARQUEE, Show::LIQUID, Show::STICKMAN, Show::MAZE, Show::ROOM, Show::IRIDESCENT, Show::PET, Show::TREE};
   constexpr int COUNT = sizeof ORDER / sizeof *ORDER;
   int at = 0;
   while (ORDER[at] != (Show)config.show) at++;
@@ -501,7 +475,6 @@ static void restore() {
   memcpy(config.room, room, 4);
   memcpy(config.iridescent, iridescent, 20);
   config.speed = 90;
-  config.world[0] = 1, config.world[1] = 0;
   memcpy(config.pet, pet, 3);
   isStored = store::load(config);
   stored = config;
@@ -538,7 +511,7 @@ static void copyRows(const uint16_t *from, int y0, int y1, int step, uint16_t *o
 
 static void render(const Frame &f, int y0, int y1, int step, uint16_t *out) {
   if (f.kind == Show::MARQUEE) strip.render(f.view, y0, y1, step, out);
-  else if (f.kind == Show::STICKMAN || f.kind == Show::WORLD || f.kind == Show::PET || f.kind == Show::TREE) copyRows(f.painted, y0, y1, step, out);
+  else if (f.kind == Show::STICKMAN || f.kind == Show::PET || f.kind == Show::TREE) copyRows(f.painted, y0, y1, step, out);
   else if (f.kind == Show::MAZE) labyrinth.render(f.game, y0, y1, step, out);
   else if (f.kind == Show::IRIDESCENT) film.render(*f.film, y0, y1, step, out);
   else {
@@ -797,8 +770,6 @@ static __attribute__((noinline)) void stepLiquid(float dt, float gx, float gy) {
   vessel.draw(back->boat);
 }
 
-static_assert(WORK_ROWS == world::Scene::STRIP, "they share it");
-
 static_assert(offsetof(PetMemory, strips) == 0, "the same strips as the stick figure's");  // and those of the tree
 
 // Have both processors paint what paintFigure() is set up for.
@@ -916,193 +887,6 @@ static __attribute__((noinline)) void stepIridescent(float dt, float gx, float g
   back->film = view;
 }
 
-static __attribute__((noinline)) void stepWorld(float dt, float gx, float gy) {
-  static float restX = 0, restY = 1, shaken = 0, sinceQuake = 99, sinceWind = 99;
-  static bool taking = false, talking = false;
-  if (imu.ok()) {
-    // Tilting it from how it usually rests sends the wind that way, and shaking it shakes the earth.
-    const float x = gx - restX, y = gy - restY;
-    restX += x * dt / 15, restY += y * dt / 15;
-    sinceWind += dt, sinceQuake += dt;
-    const float tilt = sqrtf(x * x + y * y);
-    if (tilt > 0.3f && sinceWind > 1 && !windWanted) {
-      windToX = x / tilt, windToY = y / tilt;
-      scene.blow(windToX, windToY);
-      windWanted = true;
-      sinceWind = 0;
-    }
-    const float force = fabsf(sqrtf(imu.x * imu.x + imu.y * imu.y + imu.z * imu.z) - 1);
-    shaken = fmaxf(0, shaken + (force > 0.6f ? force - 0.6f : 0) * dt - 0.15f * dt);
-    if (shaken > 0.5f && sinceQuake > 20) {
-      shaken = sinceQuake = 0;
-      quakeWanted = true;
-      scene.shake();
-    }
-  }
-  if (rumble.exchange(false)) scene.shake();
-  if (nextReady && !taking) scene.show(globe->next, globe->life), taking = true;
-  if (lettersReady && !talking) scene.caption(globe->letters, lettersHeight), talking = true;
-  uint16_t *const out = paintings[back - buffers];
-  claim(Owner::OTHER);
-  scene.draw(dt, globe->map, out, shared.strip);
-  if (taking && scene.taken()) taking = false, nextReady = false;
-  if (talking && !scene.talking()) talking = false, lettersReady = false;
-  back->painted = out;
-}
-
-// Puts a few lines of text where the scene can fade them in.
-static void writeCaption(uint32_t year, const char *text) {
-  static LGFX_Sprite page;
-  constexpr int LINE = 15, LINES = world::CAPTION_H / LINE;
-  if (!page.getBuffer()) {
-    page.setPsram(true);
-    page.setColorDepth(8);
-    if (!page.createSprite(WIDTH, world::CAPTION_H)) return;
-    page.setFont(&fonts::DejaVu12);
-    page.setTextColor(0xFFFFFFu);
-  }
-  page.fillSprite(0);
-  char line[48];
-  snprintf(line, sizeof line, "Year %u", (unsigned)year);
-  page.drawString(line, 6, 0);
-  int row = 1;
-  for (const char *p = text; *p && row < LINES; row++) {
-    size_t fits = 0;
-    for (size_t n = 1; n < sizeof line; n++) {  // the most words that fit
-      if (p[n] && p[n] != ' ') continue;
-      memcpy(line, p, n);
-      line[n] = 0;
-      if (fits && page.textWidth(line) > WIDTH - 10) break;
-      fits = n;
-      if (!p[n]) break;
-    }
-    if (!fits) break;
-    memcpy(line, p, fits);
-    line[fits] = 0;
-    page.drawString(line, 6, row * LINE);
-    p += fits;
-    while (*p == ' ') p++;
-  }
-  memcpy(globe->letters, page.getBuffer(), sizeof globe->letters);
-  lettersHeight = row * LINE + 3;
-  lettersReady = true;
-}
-
-static void describeWorld(const world::World &w, char *out, size_t room) {
-  const int n = w.leader();
-  if (n < 0) {
-    snprintf(out, room, "No one lives here");
-    return;
-  }
-  int nations = 0;
-  float people = 0;
-  for (const world::Nation &m : w.s.nations)
-    if (m.alive) nations++, people += m.pop;
-  char name[12];
-  spell(w.s.nations[n].name, name);
-  snprintf(out, room, nations > 1 ? "%d00 people in %d nations. The %s are the largest" : "%d00 people in %d nation, the %s",
-           (int)(people + 0.5f), nations, name);
-}
-
-static void beginWorld() {
-  globe->world.begin(esp_random(), &globe->scratch);
-}
-
-static TaskHandle_t historian;
-static void historyTask(void *) {
-  world::World &w = globe->world;
-  world::View &view = globe->view;
-  static world_store::Saver saver(world_store::WORLD);
-  bool saveSoon = false;  // so that it does not come back as another one
-  xSemaphoreTake(worldLock, portMAX_DELAY);
-  worldSaved = world_store::load(world_store::WORLD, &w.s, sizeof w.s, globe->sector);
-  w.w = &globe->scratch;
-  if (!worldSaved) beginWorld(), saveSoon = true;
-  xSemaphoreGive(worldLock);
-  uint32_t due = millis(), savedAt = millis(), wroteAt = 0;
-  bool changed = true, visible = false;
-  char text[160];
-  for (;; vTaskDelay(5)) {
-    const bool wasVisible = visible;
-    visible = show == Show::WORLD;
-    if (visible && !wasVisible) {
-      changed = true;
-      if (!lettersReady) {
-        describeWorld(w, text, sizeof text);
-        writeCaption(w.s.year, text);
-      }
-    }
-
-    // A piece of the world at a time, and no years go by meanwhile.
-    if (saver.busy()) {
-      if (millis() - wroteAt < 250) continue;
-      xSemaphoreTake(lock, portMAX_DELAY);  // everything stops, so do it between two frames
-      const uint32_t start = micros();
-      const bool ok = saver.step();
-      const uint32_t took = micros() - start;
-      xSemaphoreGive(lock);
-      if (took > eraseUs) eraseUs = took;
-      wroteAt = millis();
-      if (!saver.busy() && ok) worldSaved++;
-      continue;
-    }
-
-    const uint32_t pace = PACES[config.world[0]];
-    if (due - millis() > pace && (int32_t)(due - millis()) > 0) due = millis() + pace;  // it was slower before
-    if (newWorld) {
-      xSemaphoreTake(worldLock, portMAX_DELAY);
-      beginWorld();
-      xSemaphoreGive(worldLock);
-      newWorld = false;
-      due = millis() + pace;
-      changed = true;
-      saveSoon = true;
-    } else if ((int32_t)(millis() - due) >= 0 || quakeWanted) {
-      due += pace;
-      if ((int32_t)(millis() - due) > 0) due = millis();  // it cannot keep up
-      const uint32_t told = w.s.greatCount;
-      const uint32_t start = micros();
-      xSemaphoreTake(worldLock, portMAX_DELAY);
-      if (windWanted) w.blowFrom(windToX, windToY), windWanted = false;
-      if (quakeWanted) w.shake(), quakeWanted = false;
-      w.step();
-      xSemaphoreGive(worldLock);
-      const uint32_t took = micros() - start;
-      if (took > yearUs) yearUs = took;
-      changed = true;
-      const world::Event *news = nullptr;
-      for (uint32_t i = told; i < w.s.greatCount; i++) {
-        const world::Event &e = w.s.great[i % world::GREAT];
-        if (!news || world::EVENT_WEIGHT[e.kind] > world::EVENT_WEIGHT[news->kind]) news = &e;
-        if (e.kind == world::ERUPTION || e.kind == world::BURIED || e.kind == world::METEOR || e.kind == world::BURNING) rumble = visible;
-      }
-      if (news && visible && !lettersReady) {
-        world::World::tell(*news, text);
-        writeCaption(news->year, text);
-      }
-    }
-
-    if (visible && changed && !nextReady) {
-      const uint32_t start = micros();
-      for (int y = 0; y < HEIGHT; y++) view.paintRow(w, y, globe->next);
-      view.paintPlaces(w, globe->next);
-      globe->life.take(w);
-      const uint32_t took = micros() - start;
-      if (took > mapUs) mapUs = took;
-      changed = false;
-      nextReady = true;
-    }
-
-    // Saving makes other screens stutter, so do it less often there. But not too seldom, as the RESET button,
-    // which also changes screens, takes the world back to when it was last saved.
-    if (saveSoon || millis() - savedAt > (visible ? 300000 : 600000)) {
-      saveSoon = false;
-      savedAt = millis();
-      saver.start(&w.s, sizeof w.s, worldSaved + 1, globe->sector);
-    }
-  }
-}
-
 // Two processors paint the tree, a band at a time.
 static void paintBands() {
   const int next = !layerSeen;
@@ -1122,15 +906,15 @@ static void treeHelpTask(void *) {
 
 static void treeTask(void *) {
   tree::Hill &hill = grove->hill;
-  static world_store::Saver saver(world_store::TREE);
+  static tree_store::Saver saver(tree_store::TREE);
   xSemaphoreTake(hillLock, portMAX_DELAY);
-  treeSaved = world_store::load(world_store::TREE, &hill.s, sizeof hill.s, grove->sector);
+  treeSaved = tree_store::load(tree_store::TREE, &hill.s, sizeof hill.s, grove->sector);
   bool saveSoon = !treeSaved;
   if (treeSaved) hill.resume();
   else hill.begin(esp_random());
   xSemaphoreGive(hillLock);
   uint32_t savedAt = millis(), wroteAt = 0, movedAt = 0;
-  int rest = 1;  // ms, for historyTask and the idle task, without which the watchdog would restart everything
+  int rest = 1;  // ms, for the idle task, without which the watchdog would restart everything
   tickedAt = millis();
   for (;; vTaskDelay(rest)) {
     rest = 1;
@@ -1192,42 +976,6 @@ static void treeTask(void *) {
   }
 }
 
-// The reply line is followed by text. Its first line has the year, hundreds of people, number of nations,
-// age and largest nation, and then there is one for each event, oldest first: year, how much it matters
-// (1 to 5) and what happened. There are tabs between all of these.
-static void sendChronicle(bool all) {
-  char *const out = (char *)pixels;
-  const size_t room = FRAME_BYTES - 200;
-  char name[12] = "", line[160];
-  xSemaphoreTake(worldLock, portMAX_DELAY);
-  const world::World &w = globe->world;
-  const world::State &s = w.s;
-  int nations = 0;
-  float people = 0;
-  for (const world::Nation &n : s.nations)
-    if (n.alive) nations++, people += n.pop;
-  const int first = w.leader();
-  if (first >= 0) spell(s.nations[first].name, name);
-  size_t at = sprintf(out, "%u\t%d\t%d\t%d\t%s\n", (unsigned)s.year, (int)(people + 0.5f), nations,
-                      first >= 0 ? world::World::ageOf(s.nations[first].tech) : 0, name);
-  auto add = [&](const world::Event &e) {
-    world::World::tell(e, line);
-    if (at < room) at += sprintf(out + at, "%u\t%d\t%s\n", (unsigned)e.year, world::EVENT_WEIGHT[e.kind], line);
-  };
-  // What matters is remembered for longer than the rest.
-  constexpr uint32_t MOST = 400;
-  const uint32_t from = s.eventCount > world::EVENTS ? s.eventCount - world::EVENTS : 0;
-  const uint32_t since = !all || !s.eventCount ? UINT32_MAX : from ? s.events[from % world::EVENTS].year : 0;
-  for (uint32_t i = s.greatCount > MOST ? s.greatCount - MOST : 0; i < s.greatCount; i++)
-    if (s.great[i % world::GREAT].year < since) add(s.great[i % world::GREAT]);
-  if (all)
-    for (uint32_t i = from; i < s.eventCount; i++)
-      if (world::EVENT_WEIGHT[s.events[i % world::EVENTS].kind] > 1) add(s.events[i % world::EVENTS]);
-  xSemaphoreGive(worldLock);
-  reply("TDSP OK %u\n", (unsigned)at);
-  send(out, at);
-}
-
 // Called for every frame, which is often enough to notice a quick tap. Returns whether it is down.
 static bool watchButton(Show now) {
   static int released = 0;  // for how long; when let go, the contacts can bounce
@@ -1276,7 +1024,6 @@ static void simulateTask(void *) {
     else if (now == Show::MAZE) stepMaze(dt, gx, gy, entering);
     else if (now == Show::ROOM) stepRoom(dt, entering);
     else if (now == Show::IRIDESCENT) stepIridescent(dt, gx, gy);
-    else if (now == Show::WORLD) stepWorld(dt, gx, gy);
     else if (now == Show::PET) stepPet(dt, gx, gy, entering, down);
     else if (now == Show::TREE) stepTree(dt, gx, gy, entering);
     else stepLiquid(dt, gx, gy);
@@ -1308,7 +1055,6 @@ void setup() {
   auto *board = (uint16_t *)ps_malloc(FRAME_BYTES);
   roomBaked = (uint8_t *)ps_malloc(ROOM_END - ROOM_START);  // twice as fast there as in flash
   roomSlow = (room::Canvas::Slow *)ps_malloc(sizeof(room::Canvas::Slow));
-  globe = (WorldMemory *)ps_calloc(1, sizeof(WorldMemory));
   if (void *const p = ps_malloc(sizeof(pet::Simulation))) blot = new (p) pet::Simulation(esp_random());
   if (void *const p = ps_malloc(sizeof(Grove))) grove = new (p) Grove;
   auto *slots = (uint8_t *)ps_malloc(marquee::Strip::SLOTS * marquee::Strip::SLOT_BYTES);
@@ -1317,7 +1063,7 @@ void setup() {
   lcd.init();
   lcd.fillScreen(TFT_BLACK);
   if (!rx || !pixels || !unpacker || !spareUnpacker || !snapshot || !messages[0] || !messages[1] || !paintings[0] || !paintings[1] || !board || !slots ||
-      !roomBaked || !roomSlow || !globe || !blot || !grove) {
+      !roomBaked || !roomSlow || !blot || !grove) {
     lcd.setBrightness(200);
     lcd.drawString("no PSRAM", 10, 10);
     for (;;) delay(1000);
@@ -1330,8 +1076,6 @@ void setup() {
   strip.begin(slots);
   labyrinth.begin(board, esp_random());
   film.begin();
-  scene.begin(globe->clouds, esp_random());
-  worldLock = xSemaphoreCreateMutex();
   hillLock = xSemaphoreCreateMutex();
   restore();
   lcd.setBrightness(config.brightness);
@@ -1345,7 +1089,6 @@ void setup() {
   xTaskCreatePinnedToCore(helpTask, "help", 4096, nullptr, 2, &helper, 1);
   esp_register_freertos_idle_hook_for_cpu([] { return idleAt = millis(), true; }, 0);
   xTaskCreatePinnedToCore(simulateTask, "simulate", 8192, nullptr, 2, &simulator, 0);
-  xTaskCreatePinnedToCore(historyTask, "history", 8192, nullptr, 0, &historian, 0);
   // Not 0, where the idle task takes half of the time.
   xTaskCreatePinnedToCore(treeHelpTask, "branches", 2560, nullptr, 1, &treeHelper, 1);
   xTaskCreatePinnedToCore(treeTask, "tree", 3584, nullptr, 1, &gardener, 0);
@@ -1417,24 +1160,22 @@ void loop() {
         float gx, gy;
         imu.pull(gx, gy);
       }
-      static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee", "maze", "room", "iridescent", "world", "pet", "tree"};
+      static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee", "maze", "room", "iridescent", "", "pet", "tree"};
       reply("TDSP OK %d %d version=%d temperature=%.1f uptime_ms=%lu showing=%s fps=%.1f late=%u slowest_ms=%.1f work_ms=%.1f draw_ms=%.1f "
-            "imu=%.2f,%.2f,%.2f turn=%.0f,%.0f,%.0f presses=%u knocks=%u reset=%d reason=%d saved=%d year=%u year_ms=%.0f map_ms=%.0f erase_ms=%.0f world_saves=%u "
-            "heap=%u largest=%u lowest=%u psram=%u stack=%u bluetooth=%s all_frames=%u all_late=%u pet=%s pet_knocks=%u pet_answers=%u "
+            "imu=%.2f,%.2f,%.2f turn=%.0f,%.0f,%.0f presses=%u knocks=%u reset=%d reason=%d saved=%d "
+            "heap=%u largest=%u lowest=%u psram=%u bluetooth=%s all_frames=%u all_late=%u pet=%s pet_knocks=%u pet_answers=%u "
             "tree_tick=%u tick_ms=%.1f step_ms=%.1f layer_ms=%.1f layers=%.1f tree_saves=%u tree_stack=%u/%u tree_nodes=%d tree_knocks=%u\n",
             WIDTH, HEIGHT, VERSION, temperature(), (unsigned long)millis(), NAMES[(int)show],
             frames * 1e6f / (micros() - countedFrom), (unsigned)lateFrames, slowestUs / 1000.0f, workUs / 1000.0f,
             drawUs / 1000.0f, imu.x, imu.y, imu.z, imu.turnX, imu.turnY, imu.turnZ,
             (unsigned)presses, (unsigned)parlour.knocks(), wasReset, (int)esp_reset_reason(), isSaved(),
-            (unsigned)globe->world.s.year, yearUs / 1000.0f, mapUs / 1000.0f, eraseUs / 1000.0f, (unsigned)worldSaved,
             (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap(), (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getFreePsram(),
-            (unsigned)uxTaskGetStackHighWaterMark(historian),
             ble::failure ? ble::failure : ble::connected ? ble::trusted ? "paired" : "connected" : "waiting",
             (unsigned)allFrames, (unsigned)allLate, blot->mood(), (unsigned)blot->knocks(), (unsigned)blot->answers(),
             (unsigned)grove->hill.s.tick, tickUs / 1000.0f, stepUs / 1000.0f, layerUs / 1000.0f, layersPainted * 1e6f / (micros() - countedFrom), (unsigned)treeSaved,
             (unsigned)uxTaskGetStackHighWaterMark(gardener), (unsigned)uxTaskGetStackHighWaterMark(treeHelper), (int)grove->hill.s.count, (unsigned)grove->hill.knocked);
       tickUs = stepUs = layerUs = layersPainted = 0;
-      frames = lateFrames = slowestUs = workUs = drawUs = yearUs = mapUs = eraseUs = 0;
+      frames = lateFrames = slowestUs = workUs = drawUs = 0;
       countedFrom = micros();
       break;
     }
@@ -1497,16 +1238,6 @@ void loop() {
       if (h.arg != 1) showScreen(Show::IRIDESCENT);
       reply("TDSP OK\n");
       break;
-    case WORLD:
-      if (h.len != 2 || rx[0] > 3) {
-        reply("TDSP ERR size\n");
-        break;
-      }
-      config.world[0] = rx[0];
-      if (rx[1]) newWorld = true;
-      if (h.arg != 1) showScreen(Show::WORLD);
-      reply("TDSP OK\n");
-      break;
     case PET:
       if (h.len != 3) {
         reply("TDSP ERR size\n");
@@ -1535,9 +1266,6 @@ void loop() {
       }
       figure.ask(h.arg);
       reply("TDSP OK\n");
-      break;
-    case CHRONICLE:
-      sendChronicle(h.arg == 1);
       break;
     case MARQUEE:
       startMarquee(h);

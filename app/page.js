@@ -8,7 +8,7 @@ import { download, latest } from "./update.js";
 
 const HOT = 80; // °C inside the chip. It bears more, but by then the air around it is too warm.
 const SETTLE = 1000; // ms without changes before the display saves them, as that makes it pause
-const NUMERIC = new Set(["speed", "points", "brightness", "rotation", "liquid_level", "liquid_boat", "stickman_objects", "maze_size", "maze_holes", "room_tree", "iridescent_detail", "iridescent_flow", "world_pace", "tree_pace"]);
+const NUMERIC = new Set(["speed", "points", "brightness", "rotation", "liquid_level", "liquid_boat", "stickman_objects", "maze_size", "maze_holes", "room_tree", "iridescent_detail", "iridescent_flow", "tree_pace"]);
 
 const form = document.getElementById("form");
 const statusLine = document.getElementById("status");
@@ -157,7 +157,6 @@ async function configure() {
   await send("maze", "maze", s.maze_color, s.maze_size, s.maze_holes);
   await send("room", "room", s.room_color, s.room_tree);
   await send("iridescent", "iridescent", PALETTES[s.palette], s.iridescent_detail, s.iridescent_flow);
-  await send("world", "world", s.world_pace);
   await send("pet", "pet", s.pet_color);
   await send("tree", "tree", s.tree_pace);
   const { text, points, color, background, rotation } = s;
@@ -208,65 +207,6 @@ async function askTrick() {
   if (trick === button) trick = null;
 }
 
-// ---- The world's chronicle
-
-const AGES = ["stone", "bronze", "iron", "sails", "printing", "steam", "lightning", "the sky"]; // as in firmware/src/world.h
-const readEvery = () => (display.wireless ? 15000 : 3000); // ms, as it takes a while over Bluetooth
-const chronicle = document.getElementById("chronicle"), smaller = document.getElementById("smaller"), renew = document.getElementById("renew");
-let chronicleRead = 0, chronicleShown = "", renewing = false;
-let seen = null; // the year when it was last looked at, before now
-
-function remember(year) {
-  try {
-    const before = Number(localStorage.getItem("worldYear"));
-    seen = seen === null ? before : seen;
-    if (year < before || year < seen) seen = 0; // another world
-    localStorage.setItem("worldYear", year);
-  } catch {
-    seen = 0;
-  }
-}
-
-async function showChronicle() {
-  if (renewing) {
-    await display.newWorld(settings.world_pace);
-    renewing = false;
-    chronicleRead = performance.now() - readEvery() + 1000; // it takes a moment to begin
-    return;
-  }
-  if (settings.screen !== "world" || tooOld.has("world") || performance.now() - chronicleRead < readEvery()) return;
-  chronicleRead = performance.now();
-  const { year, people, nations, age, largest, events } = await display.chronicle(smaller.checked);
-  remember(year);
-  document.getElementById("worldnow").textContent = `Year ${year}. ` + (nations
-    ? `${people.toLocaleString("en")} people in ${nations} ${nations === 1 ? "nation" : "nations"}. Largest: the ${largest}, in the age of ${AGES[age]}.`
-    : "No one lives here.");
-  const shown = JSON.stringify([events.length, events.at(-1), events[0], seen, smaller.checked]);
-  if (shown === chronicleShown) return;
-  chronicleShown = shown;
-  const items = events.reverse().map((e) => {
-    const item = document.createElement("li"), when = document.createElement("span");
-    when.textContent = e.year;
-    item.append(when, e.text);
-    item.classList.toggle("great", e.weight === 5);
-    return item;
-  });
-  const old = seen ? events.findIndex((e) => e.year <= seen) : -1;
-  if (old > 0) {
-    const line = document.createElement("li");
-    line.className = "seen";
-    line.textContent = `You last looked in year ${seen}`;
-    items.splice(old, 0, line);
-  }
-  chronicle.replaceChildren(...items);
-}
-
-smaller.addEventListener("change", (e) => {
-  e.stopPropagation(); // not a setting
-  chronicleRead = 0;
-});
-smaller.addEventListener("input", (e) => e.stopPropagation());
-
 // What cannot be brought back takes two clicks.
 function askTwice(button, question, go) {
   let usual = button.textContent, asking = 0;
@@ -288,7 +228,6 @@ function askTwice(button, question, go) {
     ask(false);
   };
 }
-askTwice(renew, "Click again to end this world", () => { renewing = true; });
 
 // ---- The tree
 
@@ -498,7 +437,6 @@ async function run() {
       if (display) {
         await configure();
         if (!finishing) await askTrick();
-        if (!finishing) await showChronicle();
         if (!finishing) await plantTree();
         if (!finishing) await showPreview();
         if (saved && !finishing && await outgrown()) {

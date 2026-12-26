@@ -1,9 +1,7 @@
-// Keeps the world of world.h and the tree of tree.h in flash. The world has the half of it that is meant
-// for updates over the air, which this firmware does not have, and the tree has the end of the
-// marquee's partition, which no message can reach. Each save goes to the next of some places, so the one
+// Keeps the tree of tree.h in flash, at the end of the marquee's partition, which no message can reach. Each save goes to the next of some places, so the one
 // before stays whole until the new one is, and the flash wears evenly.
 //
-// Both processors stand still while flash is erased, for some 40 ms per 4 KB. So things are saved
+// Both processors stand still while flash is erased, for some 40 ms per 4 KB. So it is saved
 // 4 KB at a time, for the caller to spread out.
 #pragma once
 #include <esp_partition.h>
@@ -11,7 +9,7 @@
 
 #include "pack.h"
 
-namespace world_store {
+namespace tree_store {
 
 constexpr size_t SECTOR = 4096;
 
@@ -28,7 +26,6 @@ struct Shelf {
   }
   size_t place(uint32_t count) const { return from + count % slots * slot; }
 };
-constexpr Shelf WORLD = {ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, 0, 64 * SECTOR, 25, 0x31575454};           // "TTW1"
 constexpr Shelf TREE = {ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, 0x2E0000, 8 * SECTOR, 16, 0x31525454};  // "TTR1"
 
 // In front of each save, and written last, so that one cut short by a power loss is not taken for whole.
@@ -105,4 +102,4 @@ inline uint32_t load(const Shelf &shelf, void *where, size_t bytes, uint8_t *buf
   }
 }
 
-}  // namespace world_store
+}  // namespace tree_store

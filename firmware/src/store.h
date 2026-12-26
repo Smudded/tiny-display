@@ -18,7 +18,7 @@ struct Config {
   uint8_t unused2 = 0;
   uint8_t room[4];
   uint8_t iridescent[20];
-  uint8_t world[2];
+  uint8_t unused4[2] = {1, 0};  // was for a small world
   uint8_t pet[3];
   uint8_t boat = 0;  // was unused, and 0, before there were boats
   uint8_t tree = 0;  // pace: 0 normal, 1 slow, 2 fast

@@ -6,12 +6,12 @@ Uses a Waveshare ESP32-S3-LCD-1.47B (172x320, ST7789) as a small USB display.
 ## App
 
 A Mac app for editing what the display shows: a scrolling marquee, a liquid, a stick figure trying to stand up
-straight, a marble maze, a room behind the glass, an iridescent film, a small world with a history of its own, a pet made of jelly, or a tree that grows on a hill. Plug the display in and change things; the app says when they are saved and it is safe to unplug.
+straight, a marble maze, a room behind the glass, an iridescent film, a pet made of jelly, or a tree that grows on a hill. Plug the display in and change things; the app says when they are saved and it is safe to unplug.
 The display runs all of this by itself, and comes back with it whenever it gets power, from a computer or a charger.
 
 To change what it shows without a computer, press its BOOT button for the next screen or RESET for the one before. The
-order is marquee, liquid, stick figure, maze, room, iridescent, world, pet, tree. The display
-remembers the choice, and the app follows it. While the pet is showing, BOOT is a hand
+order is marquee, liquid, stick figure, maze, room, iridescent, pet, tree. The display remembers
+the choice, and the app follows it. While the pet is showing, BOOT is a hand
 that strokes him, so leave him with RESET or from the app.
 
 RESET restarts the display, so it takes a moment. Do not hold BOOT while pressing RESET or plugging in: the display then
@@ -23,8 +23,8 @@ Below the picture, the app tells how warm it is inside the display's chip, which
 
 Both apps bring the display's firmware along, and while they are open they look for newer firmware at
 https://smudded.github.io/tiny-display/. If the display has an older version, they offer to update it, which takes
-under a minute with the display plugged in; it does not work over Bluetooth. The settings, the world and the tree stay,
-though the last two go back to when they were last saved. Below the settings, the same firmware can be installed again.
+under a minute with the display plugged in; it does not work over Bluetooth. The settings and the tree stay,
+though the tree goes back to when it was last saved. Below the settings, the same firmware can be installed again.
 Without internet, the apps use the firmware that they brought along.
 
 An update that was interrupted can leave the display dark. Plug it in and the app offers to install the firmware again. If the
@@ -101,20 +101,6 @@ cd firmware
 c++ -std=c++17 -O3 tools/bake_room.cpp -o /tmp/bake_room -lpthread && /tmp/bake_room src/room.bin
 ```
 
-The world makes its own history, also while another screen is showing: peoples settle, trade, fight and fall, and the land
-changes under them. Tilt the display to turn its wind, or shake it for an earthquake. The app sets its pace, tells its
-chronicle and can begin a new one. It is saved every 5 minutes, or every 10 while another screen is showing, so losing
-power or pressing RESET takes it back by up to that much. Without power, time stands still in it. The rules are in
-`firmware/src/world.h`. To try them out on a computer:
-
-```sh
-cd firmware
-c++ -std=c++17 -O3 tools/world_lab.cpp -o /tmp/world_lab -lpthread -lz
-/tmp/world_lab survey 200 20000                    # how different many worlds become
-/tmp/world_lab story 187 3000                      # the chronicle of one
-/tmp/world_lab film worlds.html 6000 187 "A name"  # a page to watch it on
-```
-
 The iridescent film changes colour with the angle you hold it at, and swirls when you shake it. Flip through its palettes in
 the app. They are in `app/palettes.js`, six colours each; to add one, only the app has to be packaged again.
 
@@ -181,8 +167,6 @@ what the display shows, except for which screen, which both take from the displa
 .venv/bin/python tinydisplay.py maze --size 3 --holes 6
 .venv/bin/python tinydisplay.py room --color "#7a4b5a" --tree
 .venv/bin/python tinydisplay.py iridescent --palette Aurora --detail 4
-.venv/bin/python tinydisplay.py world --pace 1        # --new ends the one there is and begins another
-.venv/bin/python tinydisplay.py chronicle
 .venv/bin/python tinydisplay.py pet --color "#5adcbe"
 .venv/bin/python tinydisplay.py brightness 50
 ```

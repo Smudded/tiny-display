@@ -64,17 +64,6 @@
   .swatches span { height: 44px; padding: 0; }
   .swatches input:checked + span { border-color: var(--panel); outline: 3px solid var(--accent); }
   .swatches input:focus-visible + span { outline-width: 5px; }
-  .told { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-  .told h2 { font: inherit; font-weight: 550; margin: 0; }
-  .told label { font-weight: 400; color: var(--quiet); }
-  .told input { accent-color: var(--accent); }
-  #chronicle { list-style: none; margin: 10px 0 0; padding: 4px 12px; height: 240px; overflow-y: auto; background: var(--page); border: 1px solid var(--line); border-radius: 8px; }
-  #chronicle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  #chronicle li { display: grid; grid-template-columns: 56px 1fr; padding: 4px 0; }
-  #chronicle li span { color: var(--quiet); font-variant-numeric: tabular-nums; }
-  #chronicle .great { font-weight: 600; }
-  #chronicle .great span { font-weight: 400; }
-  #chronicle .seen { display: block; margin: 4px 0; border-top: 1px solid var(--accent); color: var(--accent); font-size: 13px; }
   .plain { padding: 11px; font: inherit; font-weight: 550; color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
   .plain:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .plain:disabled { opacity: .45; cursor: default; }
@@ -121,7 +110,6 @@
       <label><input type="radio" name="screen" value="maze"><span>Maze</span></label>
       <label><input type="radio" name="screen" value="room"><span>Room</span></label>
       <label><input type="radio" name="screen" value="iridescent"><span>Iridescent</span></label>
-      <label><input type="radio" name="screen" value="world"><span>World</span></label>
       <label><input type="radio" name="screen" value="pet"><span>Pet</span></label>
       <label><input type="radio" name="screen" value="tree"><span>Tree</span></label>
     </fieldset>
@@ -229,24 +217,6 @@
       <fieldset class="full picker swatches" id="palettes"><legend>Palette</legend></fieldset>
       <label class="range"><span>Detail <output></output></span><input type="range" name="iridescent_detail" min="1" max="5" step="1" value="3" data-unit=" of 5"></label>
       <label class="range"><span>Flow <output></output></span><input type="range" name="iridescent_flow" min="0" max="10" step="1" value="4" data-unit=" of 10"></label>
-    </div>
-
-    <div class="grid" data-screen="world" hidden>
-      <p class="full note">A small world that makes its own history, also while another screen is showing. Tilt the display to turn its wind, or shake it for an earthquake. While it has no power, time stands still.</p>
-      <label class="full">Pace
-        <select name="world_pace">
-          <option value="0">A year every minute</option>
-          <option value="1" selected>A year every 10 seconds</option>
-          <option value="2">A year every 2 seconds</option>
-          <option value="3">As fast as it can</option>
-        </select>
-      </label>
-      <div class="full">
-        <div class="told"><h2>Chronicle</h2><label><input type="checkbox" id="smaller"> Smaller events too</label></div>
-        <p class="note" id="worldnow">Reading what has happened…</p>
-        <ul id="chronicle" tabindex="0" aria-label="Chronicle, newest first"></ul>
-      </div>
-      <button type="button" class="full plain" id="renew">Begin a new world</button>
     </div>
 
     <div class="grid" data-screen="pet" hidden>

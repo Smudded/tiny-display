@@ -77,7 +77,6 @@ public class MainActivity extends Activity {
     web = new WebView(this);
     web.setBackgroundColor(getColor(R.color.page));
     web.getSettings().setJavaScriptEnabled(true);
-    web.getSettings().setDomStorageEnabled(true);  // remembers when the world was last looked at
     WebViewAssetLoader files = new WebViewAssetLoader.Builder()
         .addPathHandler("/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
     web.setWebViewClient(new WebViewClient() {
