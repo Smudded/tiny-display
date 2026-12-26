@@ -86,6 +86,8 @@
   input[type=range] { width: 100%; margin: 10px 0 0; accent-color: var(--accent); }
   .color { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   input[type=color] { width: 64px; height: 36px; padding: 3px; background: var(--page); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+  #firmware { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; margin: 20px 0; display: grid; gap: 12px; }
+  #firmware progress { width: 100%; accent-color: var(--accent); }
   .watching { display: flex; align-items: center; gap: 8px; margin: 16px 4px 0; font-weight: 400; color: var(--quiet); }
   .watching + .watching { margin-top: 8px; }
   .watching input { accent-color: var(--accent); margin: 0; }
@@ -156,9 +158,19 @@
     </div>
 
     <div class="grid" data-screen="stickman" hidden>
-      <p class="full note">He wants to stand up straight. Tilt or shake the display to make that harder. Left in peace, he walks, plays and does magic, until something hits him. Mind the dog. For soccer, the dog and a walk, one side of the display has to be level.</p>
-      <label class="range"><span>Flying objects <output></output></span><input type="range" name="stickman_objects" min="0" max="8" step="1" value="5" data-unit=""></label>
+      <p class="full note">He lives in a house with a living room, a dining room, a kitchen and a bedroom, and goes about his day there. Now and then he goes out to play and do magic, until something hits him. Mind the dog. Tilt or shake the display and he falls over, or out of bed. To get about, he needs one side of the display to be level.</p>
+      <label class="range"><span>Flying objects outdoors <output></output></span><input type="range" name="stickman_objects" min="0" max="8" step="1" value="5" data-unit=""></label>
       <label class="color">Colour <input type="color" name="stickman_color" value="#f4f1e8"></label>
+      <fieldset class="full tricks"><legend>At home</legend>
+        <button type="button" class="plain" data-trick="read" data-since="2">Read in bed</button>
+        <button type="button" class="plain" data-trick="tv" data-since="2">Watch TV</button>
+        <button type="button" class="plain" data-trick="cook" data-since="2">Cook a meal</button>
+        <button type="button" class="plain" data-trick="eat" data-since="2">Eat</button>
+        <button type="button" class="plain" data-trick="nap" data-since="2">Take a nap</button>
+        <button type="button" class="plain" data-trick="clean" data-since="2">Dust and sweep</button>
+        <button type="button" class="plain" data-trick="relax" data-since="2">Sit back</button>
+        <button type="button" class="plain" data-trick="out" data-since="2">Go outside</button>
+      </fieldset>
       <fieldset class="full tricks"><legend>Spells</legend>
         <button type="button" class="plain" data-trick="fireworks">Fireworks</button>
         <button type="button" class="plain" data-trick="rainbow">Rainbow</button>
@@ -253,6 +265,12 @@
 
     <label class="range shared"><span>Brightness <output></output></span><input type="range" name="brightness" min="5" max="100" step="5" value="80" data-unit="%"></label>
   </form>
+
+  <section id="firmware" aria-label="Firmware" hidden>
+    <p class="note" id="firmwarenote"></p>
+    <progress id="installed" max="1" value="0" aria-label="How much is done" hidden></progress>
+    <button type="button" class="plain" id="install">Update the display</button>
+  </section>
 
   <label class="watching"><input type="checkbox" id="watching"> Open this app when the display is plugged in</label>
   <label class="watching"><input type="checkbox" id="wireless"> Use Bluetooth when the display is not plugged in here</label>

@@ -1,6 +1,7 @@
 // A stick figure who would like to stand up straight, and some balls and boxes that will not
 // let him. When they do, he takes a walk, or plays: with a magic wand, soap bubbles, a soccer ball or a
-// paddle ball. Now and then he chews gum. A small dog is after the soccer ball. Plain C++, so it also runs on a computer.
+// paddle ball. Now and then he chews gum. A small dog is after the soccer ball. All that is outdoors, for a while; then he
+// goes home, where he cooks, eats, reads, naps, cleans, watches television and rests. Plain C++, so it also runs on a computer.
 //
 // Everything is points joined by rods (Verlet integration: a point's speed is the distance to
 // where it was before). The figure falls like a rag doll, but his muscles pull his joints towards
@@ -14,277 +15,21 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "stickman_house.h"
+#include "stickman_scene.h"
+
 namespace stickman {
 
 // What he can be asked to do. The app and tinydisplay.py use the same numbers.
 enum Trick : uint8_t {
   NO_TRICK, A_WALK, A_STRETCH, A_FIST, A_GUM_BUBBLE, SOAP_BUBBLES, PLAY_SOCCER, PLAY_PADDLE, CALL_DOG, THROW_SOMETHING, TRIP_HIM,
   A_SPELL = 16,  // and those after it, in the order of Simulation::Spell
-  TRICKS = A_SPELL + 9
+  AT_HOME = A_SPELL + 9,
+  READ_IN_BED = AT_HOME, WATCH_TV, COOK_MEAL, TAKE_NAP, CLEAN_HOUSE, RELAX_IN_CHAIR, EAT_AT_TABLE, GO_OUT,
+  TRICKS
 };
 
-constexpr int SCREEN_W = 172, SCREEN_H = 320;
-constexpr int MAX_THINGS = 8;
 constexpr float GRAVITY = 900;  // pixels/s^2 for 1 g
-
-struct Vec {
-  float x, y;
-};
-inline Vec operator+(Vec a, Vec b) { return {a.x + b.x, a.y + b.y}; }
-inline Vec operator-(Vec a, Vec b) { return {a.x - b.x, a.y - b.y}; }
-inline Vec operator*(Vec a, float s) { return {a.x * s, a.y * s}; }
-inline void operator+=(Vec &a, Vec b) { a = a + b; }
-inline void operator-=(Vec &a, Vec b) { a = a - b; }
-inline float dot(Vec a, Vec b) { return a.x * b.x + a.y * b.y; }
-inline float length(Vec a) { return sqrtf(dot(a, a)); }
-inline Vec mix(Vec a, Vec b, float t) { return a + (b - a) * t; }
-inline float clamp(float x, float low, float high) { return x < low ? low : x > high ? high : x; }
-
-// ---------------------------------------------------------------------------------------------
-// Drawing: a scene is a list of shapes, painted in order with smooth edges.
-
-enum Color : uint8_t { BACKGROUND, INK, DUST, SHADE, WHITE, FUR, EAR, THING };  // THING + n is the n-th object
-
-struct Shape {
-  Vec a, b;       // ends of a thick line, or the centre of a box and its half side as a vector
-  float r;        // half the line's width, or how far a box's corners are rounded
-  uint8_t color;
-  uint8_t alpha;  // 0 to 32
-  enum Kind : uint8_t { LINE, BOX, RING } kind;  // a ring has its radius in b.x
-};
-
-struct Scene {
-  static constexpr int MAX_SHAPES = 230;
-  Shape shapes[MAX_SHAPES];
-  int count;
-
-  void clear() { count = 0; }
-  void line(Vec a, Vec b, float r, uint8_t color, int alpha = 32) { add({a, b, r, color, (uint8_t)alpha, Shape::LINE}); }
-  void dot(Vec a, float r, uint8_t color, int alpha = 32) { line(a, a, r, color, alpha); }
-  void box(Vec center, Vec half, float r, uint8_t color) { add({center, half, r, color, 32, Shape::BOX}); }
-  void ring(Vec a, float radius, float r, uint8_t color, int alpha = 32) { add({a, {radius, 0}, r, color, (uint8_t)alpha, Shape::RING}); }
-
- private:
-  void add(Shape s) {
-    if (count < MAX_SHAPES) shapes[count++] = s;
-  }
-};
-
-class Painter {
- public:
-  // swapBytes gives big-endian pixels, which is what the display controller takes.
-  void set(uint8_t r, uint8_t g, uint8_t b, bool swapBytes = false) {
-    swap = swapBytes;
-    static const uint8_t THINGS[MAX_THINGS][3] = {{255, 92, 88},  {255, 200, 61}, {54, 201, 180}, {150, 120, 255},
-                                                  {255, 140, 50}, {120, 210, 90}, {255, 120, 190}, {80, 170, 255}};
-    color[BACKGROUND] = pack(16, 18, 26);
-    color[INK] = pack(r, g, b);
-    color[DUST] = pack(205, 195, 172);
-    color[SHADE] = pack(16, 18, 26);
-    color[WHITE] = pack(245, 246, 250);
-    color[FUR] = pack(214, 150, 88);
-    color[EAR] = pack(140, 84, 46);
-    for (int i = 0; i < MAX_THINGS; i++) color[THING + i] = pack(THINGS[i][0], THINGS[i][1], THINGS[i][2]);
-  }
-
-  // Draw screen rows y0 to y1 as RGB565, taking every step-th pixel in both directions.
-  void render(const Scene &scene, int y0, int y1, int step, uint16_t *out) const {
-    const int columns = (SCREEN_W + step - 1) / step, rows = (y1 - y0 + step - 1) / step;
-    for (int i = 0; i < columns * rows; i++) out[i] = color[BACKGROUND];
-    for (int i = 0; i < scene.count; i++) paint(scene.shapes[i], y0, rows, columns, step, out);
-    if (!swap) return;
-    int i = 0;
-    for (; i + 1 < columns * rows; i += 2) {  // two pixels at a time
-      uint32_t two;
-      memcpy(&two, out + i, 4);
-      two = (two & 0x00FF00FF) << 8 | (two >> 8 & 0x00FF00FF);
-      memcpy(out + i, &two, 4);
-    }
-    if (i < columns * rows) out[i] = out[i] << 8 | out[i] >> 8;
-  }
-
- private:
-  uint16_t color[THING + MAX_THINGS];
-  bool swap = false;
-
-  static uint16_t pack(int r, int g, int b) { return (r >> 3) << 11 | (g >> 2) << 5 | b >> 3; }
-
-  static uint16_t blend(uint16_t under, uint16_t over, uint32_t alpha) {  // alpha: 0 to 32
-    const uint32_t mask = 0x07E0F81F;  // spreads the channels out so all three mix at once
-    const uint32_t a = (under | (uint32_t)under << 16) & mask, b = (over | (uint32_t)over << 16) & mask;
-    const uint32_t c = (a + ((b - a) * alpha >> 5)) & mask;
-    return c | c >> 16;
-  }
-
-  // Which part of a row a thick line covers: the row at height y, seen from the line's start.
-  struct Edges {
-    Vec d, n;  // to the line's other end, and from its middle to its side
-    float r, perY;
-
-    Edges(Vec d, float perLength, float r) : d(d), n(Vec{-d.y, d.x} * (perLength * r)), r(r) {
-      perY = fabsf(d.y) > 0.001f ? 1 / d.y : 0;
-    }
-
-    bool row(float y, float &low, float &high) const {
-      low = 1e9f;
-      high = -1e9f;
-      auto include = [&](float a, float b) {
-        if (a < low) low = a;
-        if (b > high) high = b;
-      };
-      const float a = r * r - y * y, b = r * r - (y - d.y) * (y - d.y);
-      if (a > 0) {  // the round ends
-        const float w = sqrtf(a);
-        include(-w, w);
-      }
-      if (b > 0) {
-        const float w = sqrtf(b);
-        include(d.x - w, d.x + w);
-      }
-      if (perY)  // the straight sides
-        for (int side = -1; side <= 1; side += 2) {
-          const float t = (y - side * n.y) * perY;
-          if (t >= 0 && t <= 1) include(side * n.x + t * d.x, side * n.x + t * d.x);
-        }
-      return low <= high;
-    }
-  };
-
-  static void put(uint16_t &pixel, uint16_t over, int alpha) {
-    pixel = alpha >= 32 ? over : blend(pixel, over, alpha);
-  }
-
-  void paint(const Shape &s, int y0, int rows, int columns, int step, uint16_t *out) const {
-    Vec low, high;
-    const float reach = s.r + 0.5f;
-    if (s.kind == Shape::RING) {
-      const float e = s.b.x + reach;
-      low = {s.a.x - e, s.a.y - e};
-      high = {s.a.x + e, s.a.y + e};
-    } else if (s.kind == Shape::BOX) {
-      const float e = fabsf(s.b.x) + fabsf(s.b.y) + 0.5f;
-      low = {s.a.x - e, s.a.y - e};
-      high = {s.a.x + e, s.a.y + e};
-    } else {
-      low = {fminf(s.a.x, s.b.x) - reach, fminf(s.a.y, s.b.y) - reach};
-      high = {fmaxf(s.a.x, s.b.x) + reach, fmaxf(s.a.y, s.b.y) + reach};
-    }
-    if (high.x < 0 || high.y < y0 || low.x > SCREEN_W || low.y > y0 + rows * step) return;
-    const int left = low.x > 0 ? (int)low.x / step : 0, top = low.y > y0 ? ((int)low.y - y0) / step : 0;
-    const int right = high.x < SCREEN_W - 1 ? (int)high.x / step + 1 : columns;
-    const int bottom = high.y < y0 + rows * step - 1 ? ((int)high.y - y0) / step + 1 : rows;
-    if (s.kind == Shape::RING) paintRing(s, left, right, top, bottom, y0, columns, step, out);
-    else if (s.kind == Shape::BOX) paintBox(s, left, right, top, bottom, y0, columns, step, out);
-    else paintLine(s, left, right, top, bottom, y0, columns, step, out);
-  }
-
-  void paintRing(const Shape &s, int left, int right, int top, int bottom, int y0, int columns, int step,
-                 uint16_t *out) const {
-    const float outer = s.b.x + s.r + 0.5f, inner = fmaxf(0, s.b.x - s.r - 0.5f), perStep = 1.0f / step;
-    const float shift = s.a.x - 0.5f;
-    const uint16_t over = color[s.color];
-    const bool big = s.b.x > 40;  // then the root is so close to a straight line that it can do without
-    const float perWidth = 0.5f / fmaxf(s.b.x, 1);
-    uint16_t under = color[BACKGROUND], mixed = s.alpha >= 32 ? over : blend(under, over, s.alpha);  // most pixels are alike
-    for (int j = top; j < bottom; j++) {
-      uint16_t *row = out + j * columns;
-      const float y = y0 + j * step + 0.5f - s.a.y, wide = outer * outer - y * y, hole = inner * inner - y * y;
-      if (wide <= 0) continue;
-      // Part of the row, seen from the centre. Between sure and sureEnd it is covered for certain.
-      auto part = [&](float from, float to, float sure, float sureEnd) {
-        const int first = clamp((from + shift) * perStep - 1, left, right), last = clamp((to + shift) * perStep + 2, first, right);
-        int a = last, b = last;
-        if (sure < sureEnd) {
-          a = clamp((sure + shift + 0.02f) * perStep + 1, first, last);
-          b = clamp((sureEnd + shift - 0.02f) * perStep + 1, a, last);
-        }
-        auto edge = [&](int i, int end) {
-          for (; i < end; i++) {
-            const float x = i * step - shift;
-            const float away = x * x + y * y;
-            const float cover = s.r + 0.5f - fabsf(big ? (away - s.b.x * s.b.x) * perWidth : sqrtf(away) - s.b.x);
-            if (cover > 0) put(row[i], over, cover >= 1 ? s.alpha : (int)(cover * s.alpha));
-          }
-        };
-        edge(first, a);
-        for (int i = a; i < b; i++) {
-          if (row[i] != under) under = row[i], mixed = s.alpha >= 32 ? over : blend(under, over, s.alpha);
-          row[i] = mixed;
-        }
-        edge(b, last);
-      };
-      const float w = sqrtf(wide), h = hole > 0 ? sqrtf(hole) : 0;
-      const float low = s.b.x - s.r + 0.5f, high = s.b.x + s.r - 0.5f;  // fully covered from here to there
-      const float solid = low > 0 ? low * low - y * y : -1, solidEnd = high * high - y * y;
-      const float n = solid > 0 ? sqrtf(solid) : 0, f = solidEnd > 0 && s.r > 1 ? sqrtf(solidEnd) : 0;
-      if (h * perStep >= 3) {
-        part(-w, -h, -f, -n);
-        part(h, w, n, f);
-      } else if (solid <= 0) {
-        part(-w, w, -f, f);
-      } else {
-        part(-w, w, 0, 0);
-      }
-    }
-  }
-
-  void paintBox(const Shape &s, int left, int right, int top, int bottom, int y0, int columns, int step,
-                uint16_t *out) const {
-    const float side = sqrtf(dot(s.b, s.b)), perSide = side > 0 ? 1 / side : 0;
-    const Vec axis = s.b * perSide;
-    const uint16_t over = color[s.color];
-    for (int j = top; j < bottom; j++) {
-      uint16_t *row = out + j * columns;
-      for (int i = left; i < right; i++) {
-        const Vec p = {i * step + 0.5f - s.a.x, y0 + j * step + 0.5f - s.a.y};
-        const float ex = fabsf(dot(p, axis)) - side + s.r, ey = fabsf(p.y * axis.x - p.x * axis.y) - side + s.r;
-        float edge = ex > ey ? ex : ey;
-        if (ex > 0 && ey > 0) edge = sqrtf(ex * ex + ey * ey);
-        const float cover = s.r + 0.5f - edge;
-        if (cover > 0) put(row[i], over, cover >= 1 ? s.alpha : (int)(cover * s.alpha));
-      }
-    }
-  }
-
-  void paintLine(const Shape &s, int left, int right, int top, int bottom, int y0, int columns, int step,
-                 uint16_t *out) const {
-    const Vec d = s.b - s.a;
-    const float squared = dot(d, d), perSquared = squared > 0.01f ? 1 / squared : 0;
-    const float perLength = perSquared ? sqrtf(perSquared) : 0, reach = s.r + 0.5f;
-    const float outer = reach * reach, inner = s.r > 0.5f ? (s.r - 0.5f) * (s.r - 0.5f) : 0;
-    const Edges outside(d, perLength, reach), inside(d, perLength, s.r - 0.5f);
-    const uint16_t over = color[s.color];
-    const float perStep = 1.0f / step, shift = s.a.x - 0.5f;
-
-    for (int j = top; j < bottom; j++) {
-      uint16_t *row = out + j * columns;
-      const float y = y0 + j * step + 0.5f - s.a.y;
-      auto edge = [&](int from, int to) {  // the slow way, for pixels that may be partly covered
-        for (int i = from; i < to; i++) {
-          const Vec p = {i * step + 0.5f - s.a.x, y};
-          const Vec off = p - d * clamp(dot(p, d) * perSquared, 0, 1);
-          const float away = dot(off, off);
-          if (away >= outer) continue;
-          const float cover = away <= inner ? 1 : reach - sqrtf(away);
-          put(row[i], over, cover >= 1 ? s.alpha : (int)(cover * s.alpha));
-        }
-      };
-      // A pixel more on the outside and a little less on the inside make up for rounding.
-      float low, high;
-      if (!outside.row(y, low, high)) continue;
-      const int from = clamp((low + shift) * perStep - 1, left, right);
-      const int to = clamp((high + shift) * perStep + 2, left, right);
-      int solid = to, solidEnd = to;
-      if (s.r > 1 && inside.row(y, low, high)) {
-        solid = clamp((low + shift + 0.02f) * perStep + 1, from, to);
-        solidEnd = clamp((high + shift - 0.02f) * perStep + 1, solid, to);
-      }
-      edge(from, solid);
-      for (int i = solid; i < solidEnd; i++) put(row[i], over, s.alpha);
-      edge(solidEnd, to);
-    }
-  }
-};
 
 // ---------------------------------------------------------------------------------------------
 
@@ -306,12 +51,14 @@ class Simulation {
     time += dt;
     if (time > 62.831853f) time -= 62.831853f;  // everything using it repeats after 20 pi seconds
     sense(dt, {gx, gy});
+    live(dt);
     addThings();
     think(dt);
     chew(dt);
     blowAbout(dt);
     runDog(dt);
     runMagic(dt);
+    runTools(dt);
     constexpr int PARTS = 2;
     for (int i = 0; i < PARTS; i++) physics(dt / PARTS, {gx * GRAVITY, gy * GRAVITY});
     for (Puff &p : puffs) {
@@ -319,24 +66,31 @@ class Simulation {
       p.at += p.speed * dt;
       p.speed = p.speed * (1 - 3 * dt);
       if (p.kind == Puff::EMBER) p.speed += quick * (130 * dt);
+      if (p.kind == Puff::CRUMB) p.speed += quick * (620 * dt);
     }
     burst.age += dt;
   }
 
   void draw(Scene &s) const {
     s.clear();
+    home.drawBack(s);
     drawRainbow(s);
     for (int i = 0; i < count; i++) drawThing(s, i);
     if (dog.doing != Dog::AWAY) drawDog(s);
     if (hasBall && doing != SOCCER) drawSoccerBall(s);
     drawBurst(s);
+    drawShadow(s);
     drawFigure(s);
+    if (home.front) home.drawFront(s);
+    drawTools(s);
     if (hasBall && doing == SOCCER) drawSoccerBall(s);
+    drawAtHome(s);
     for (const Puff &p : puffs)
       if (p.life > 0) {
         if (p.kind == Puff::CLOUD) s.dot(p.at, 2 + (0.6f - p.life) * 7, DUST, (int)(p.life * 45));
         else if (p.kind == Puff::HEART) drawHeart(s, p.at);
         else if (p.kind == Puff::EMBER) s.line(p.at, p.at - p.speed * 0.045f, 0.5f + p.life * 1.3f, p.color, fminf(32, 8 + p.life * 60));
+        else if (p.kind == Puff::CRUMB) s.dot(p.at, fminf(1.9f, p.life * 6), p.color);
         else s.dot(p.at, 0.6f + p.life * 2.6f, p.color);  // a spark
       }
     drawMagic(s);
@@ -345,22 +99,33 @@ class Simulation {
         s.ring(b.at, b.r, 0.6f, THING + 7, 26);
         s.dot(b.at + Vec{-b.r, -b.r} * 0.42f, 0.5f + b.r * 0.12f, WHITE, 26);
       }
+    home.drawShade(s);
   }
 
   const char *mood() const {
-    static const char *const NAMES[] = {"tumble", "dazed", "getup", "idle", "look",  "walk", "stretch",
-                                        "tap",    "wand",  "bubbles", "soccer", "paddle", "chase", "pet", "dust",  "fist",  "flail", "float"};
+    static const char *const NAMES[] = {"tumble", "dazed", "getup", "idle", "look",  "walk", "stretch", "cheer", "wave", "scratch",
+                                        "tap",    "wand",  "bubbles", "soccer", "paddle", "chase", "pet", "dust",  "fist",
+                                        "go",     "read",  "tv",    "cook",  "eat",   "nap",  "clean", "relax", "flail", "float"};
     return NAMES[doing];
   }
 
  private:
   enum Joint { HEAD, NECK, HIP, ELBOW_L, HAND_L, ELBOW_R, HAND_R, KNEE_L, FOOT_L, KNEE_R, FOOT_R, JOINTS };
-  enum Doing { TUMBLE, DAZED, GET_UP, IDLE, LOOK, WALK, STRETCH, TAP, WAND, BUBBLES, SOCCER, PADDLE, CHASE, PET,
-               DUST_OFF, SHAKE_FIST, FLAIL, FLOAT };
+  enum Doing { TUMBLE, DAZED, GET_UP, IDLE, LOOK, WALK, STRETCH, CHEER, WAVE, SCRATCH, TAP, WAND, BUBBLES, SOCCER, PADDLE, CHASE, PET,
+               DUST_OFF, SHAKE_FIST, GO, READ, WATCH, COOK, EAT, NAP, CLEAN, RELAX, FLAIL, FLOAT };
+  // How he is placed: on his feet, or somewhere in his house
+  enum Seat : uint8_t { STANDING, UPRIGHT, RECLINED, AT_TABLE, ON_BED, PROPPED_UP, LYING };
+
+  // What his face shows, unless something happens to him
+  enum Face : uint8_t { PLAIN, YAWNS, LAUGHS, BLISS, CHEWS, GASPS };
+
+  // What he can have in a hand
+  enum Prop : uint8_t { NOTHING, WAND_, RING, BOTTLE, PADDLE_, BOOK, REMOTE, POPCORN, MUG, CARROT, CHIPS, KNIFE, FORK, DUSTER, BROOM, PLATE };
 
   static constexpr float HEAD_R = 16, NECK_LEN = 19, TORSO = 34, ARM = 17, LEG = 22, LIMB_R = 2.6f, STANCE = 9;
   static constexpr float LEGS = 2 * LEG * 0.99f;  // almost straight, as when standing
   static constexpr float PACE = 44, STEP = 11;    // pixels/s, and how far a foot lands ahead of him
+  static constexpr float HURRY = 60;              // from room to room
   static constexpr float RAINBOW_TIME = 8;
   static constexpr float RUN = 86, LEAP = 15;     // the same when he runs
 
@@ -402,13 +167,28 @@ class Simulation {
     float lean;          // sideways tilt of the back
     Vec handL, handR;    // from the shoulders
     float nod;           // sideways tilt of the head
+    float sway;          // of his hips, sideways
+  };
+
+  // A hand takes something out, or puts it away, in a moment. up is where its top points, in the figure's own directions.
+  struct Tool {
+    Prop prop, wanted;
+    float size;
+    Vec up, aim;
+  };
+
+  // Something that he let go of when he fell
+  struct Dropped {
+    Prop prop;
+    Vec at, speed;
+    float angle, spin, life;
   };
 
   struct Puff {
     Vec at, speed;
     float life;
     uint8_t color;
-    enum Kind : uint8_t { CLOUD, SPARK, HEART, EMBER } kind;  // an ember is a spark that falls
+    enum Kind : uint8_t { CLOUD, SPARK, HEART, EMBER, CRUMB } kind;  // an ember is a spark that falls, and a crumb falls faster
   };
 
   enum Spell { LIFT, TURN, PAINT, HAT, FIREWORKS, RAINBOW, BUTTERFLIES, NOVA, GLOW, SPELLS };  // the first three need an object
@@ -479,7 +259,7 @@ class Simulation {
   float since = 0;      // seconds spent on it
   float calm = 0, quiet = 0;
   float strength = 0;   // of the muscles, 0 to 1
-  Pose pose = {1, 0, {-9, -31}, {9, -31}, 0};
+  Pose pose = {1, 0, {-9, -31}, {9, -31}, 0, 0};
   Vec center = {86, 160};  // where the hip should be
   Foot foot[2] = {};
   Vec goal = {86, 160};  // where he is walking to
@@ -501,6 +281,9 @@ class Simulation {
   Doing played = IDLE;       // the last one, so that he picks another
   Bubble bubbles[13] = {};
   float nextSpark = 0;       // or bubble
+  float bounce = 0;          // in his chair
+  int sweeping = 1;          // which way: 1 is to his right
+  float blown = 5, blowTime = 0.3f;  // the size of the next bubble, and how long he blows it
   int spell = HAT;
   uint8_t hue = 0;           // goes round for whatever takes all the colours in turn
   uint8_t coat[MAX_THINGS] = {0, 1, 2, 3, 4, 5, 6, 7};  // the colours of the objects
@@ -528,6 +311,27 @@ class Simulation {
   bool missed = false;
   Vec paddled = {0, 0};      // where that ball is
   float gum = 0, untilGum = 9, gumBubble = 0, untilBubble = 0, gumSize = 0, splat = 0;
+
+  // At home
+  House home;
+  Seat seat = STANDING;
+  Vec risen[JOINTS];         // where his joints came from, while he sits down or gets up
+  float settling = 1;        // how far he is with that
+  float facing = 0;          // which way he turns when he stays where he is, as turn
+  Doing plan = IDLE, did = IDLE;  // what he is on his way to do, and did last
+  House::Room planRoom = House::LIVING;
+  int chores = 4;            // left to do before he goes out
+  float outing = 0;          // time left outdoors
+  bool carrying = false;     // his meal, or just the plate
+  float carried = 0, meal = 1;  // how large that has got, and what is on it
+  int stage = 0;             // of cooking and cleaning
+  float staged = 0;          // seconds spent on that
+  bool errand = false;       // he walks to his goal as a part of what he does
+  float hop = 0;             // height of a jump
+  Face face = PLAIN;
+  float glance = 0;          // where he looks when there is nothing to see
+  Tool tools[2] = {};        // in his left and right hand
+  Dropped dropped[3] = {};
 
   float blink = 2;
   Vec gaze = {0, 0};
@@ -563,6 +367,7 @@ class Simulation {
   }
 
   void start(Doing d) {
+    if (d < GET_UP || d >= FLAIL) letGo();
     doing = d;
     since = 0;
     quiet = 0;
@@ -571,6 +376,269 @@ class Simulation {
     charmed = -1;
     cast = false;
     nextSpark = 0;
+    stage = 0;
+    staged = 0;
+    if (d < READ || d > RELAX) {
+      if (seat == PROPPED_UP || seat == LYING) home.throwOff();  // startled out of his bed
+      sit(STANDING);
+      home.use = {};
+    }
+    if (d < GET_UP || d >= FLAIL) carrying = false, settling = 1;  // he does not get to choose
+  }
+
+  void nextStage() { stage++, staged = 0, nextSpark = 0; }
+
+  // -------------------------------------------------------------------------------------------
+  // What he has in his hands
+
+  // To be called for as long as he holds it
+  void hold(int hand, Prop prop, Vec up = {0, 1}) {
+    tools[hand].wanted = prop;
+    tools[hand].aim = up * (1 / length(up));
+  }
+
+  void drop(Prop prop, Vec at) {
+    Dropped *d = dropped;
+    for (Dropped &other : dropped)
+      if (other.life < d->life) d = &other;
+    *d = {prop, at, up * random(60, 150) + right * random(-70, 70), 0, random(-9, 9), 2.4f};
+  }
+
+  void letGo() {
+    for (int i = 0; i < 2; i++) {
+      Tool &t = tools[i];
+      if (t.prop == POPCORN) popcorn(9);
+      if (t.prop && t.size > 0.4f) drop(t.prop, body[i ? HAND_R : HAND_L].p);
+      t = {};
+    }
+    if (carrying) drop(PLATE, tray()), sparks(tray(), meal > 0 ? 6 : 0, 90, WOOD_LIGHT);
+    carried = 0;
+  }
+
+  void popcorn(int n) {
+    const Vec bowl = body[HAND_L].p + up * 6;
+    for (int k = 0; k < n; k++) {
+      puff(bowl, up * random(70, 170) + right * random(-60, 60));
+      lastPuff().color = CREAM;
+      lastPuff().kind = Puff::CRUMB;
+      lastPuff().life = random(0.7f, 1.1f);
+    }
+  }
+
+  void runTools(float dt) {
+    for (Tool &t : tools) {
+      if (t.prop != t.wanted) {
+        t.size -= dt * 7;
+        if (t.size <= 0) t = {t.wanted, t.wanted, 0, t.aim, t.aim};
+      } else {
+        t.size = fminf(1, t.size + dt * 6);
+        t.up += (t.aim - t.up) * fminf(1, dt * 13);
+      }
+    }
+    approach(carried, carrying, dt * 6);
+    for (Dropped &d : dropped) {
+      if (d.life <= 0) continue;
+      d.life -= dt;
+      d.speed += quick * (GRAVITY * dt);
+      d.at += d.speed * dt;
+      d.angle += d.spin * dt;
+      auto bounce = [&](float &p, float &v, float &along, float most) {
+        if (p > 4 && p < most - 4) return;
+        p = clamp(p, 4, most - 4);
+        v *= -0.35f;
+        along *= 0.7f;
+        d.spin *= 0.6f;
+      };
+      bounce(d.at.x, d.speed.x, d.speed.y, SCREEN_W);
+      bounce(d.at.y, d.speed.y, d.speed.x, SCREEN_H);
+    }
+  }
+
+  // Where something is from his shoulders, for a hand
+  Vec reach(Vec p) const { return {dot(p - target[NECK], right), dot(p - target[NECK], up)}; }
+
+  // In front of his mouth
+  Vec mouth() const { return body[HEAD].p + toScreen({turn * 13, -6}); }
+
+  // The middle of the plate he carries
+  Vec tray() const { return (doing == COOK ? body[HAND_L].p + right * 4 : held()) + up * 3; }
+
+  // -------------------------------------------------------------------------------------------
+  // At home
+
+  void sit(Seat s) {
+    if (seat == s) return;
+    memcpy(risen, target, sizeof risen);
+    settling = 0;
+    seat = s;
+  }
+
+  // Have him end what he does in a chair or in bed, the way he always does. Returns false until he is on his feet.
+  bool rise() {
+    if (seat == STANDING) return true;
+    switch (doing) {
+      case READ: since = fmaxf(since, seat == ON_BED ? 18.1f : 17); break;
+      case NAP: since = fmaxf(since, seat == LYING ? 16.2f : 18.1f); break;
+      case WATCH: since = fmaxf(since, home.use.tv ? 22.8f : 24.1f); break;
+      case RELAX: since = fmaxf(since, 17.5f); break;
+      default: since = fmaxf(since, 14.6f);
+    }
+    patience = fmaxf(patience, 5);
+    return false;
+  }
+
+  // Set off to do something somewhere. Returns false if he cannot now.
+  bool setOff(Doing what, House::Room where) {
+    if (!level || !home.fits(up) || home.moving() || home.turning()) return false;
+    if (where != home.room) {
+      if (dog.doing == Dog::SIT || dog.doing == Dog::RETURN) dropBall({0, 0}), startDog(Dog::LEAVE, 0);
+      if (dog.doing != Dog::AWAY && dog.doing != Dog::LEAVE) return false;
+      dogWants = false;
+      if (hasBall && !dog.carrying) hasBall = false, sparks(soccer.center(), 6, 60, WHITE);
+    }
+    plan = what;
+    planRoom = where;
+    if (what == EAT && !carrying) home.dish = (int)random(0, 2.99f), meal = 1;
+    carrying = what == EAT;
+    start(GO);
+    return true;
+  }
+
+  bool setOff(Doing what) {
+    switch (what) {
+      case READ: case NAP: return setOff(what, House::BEDROOM);
+      case WATCH: case RELAX: return setOff(what, House::LIVING);
+      case COOK: return setOff(what, House::KITCHEN);
+      case EAT: return setOff(what, House::DINING);
+      case CLEAN: {  // where he is, or else anywhere
+        const bool here = home.room != House::OUTSIDE && random(0, 1) < 0.6f;
+        return setOff(what, here ? home.room : (House::Room)(int)random(1, 4.99f));
+      }
+      default: return setOff(IDLE, home.room == House::OUTSIDE ? House::LIVING : House::OUTSIDE);
+    }
+  }
+
+  // Whether he found something to do, or has set off to do it
+  bool keepHouse() {
+    static const Doing CHORES[] = {READ, WATCH, COOK, NAP, CLEAN, RELAX};
+    if (home.room != House::OUTSIDE && chores <= 0) return setOff(IDLE);
+    if (home.room == House::OUTSIDE && outing > 0) return false;
+    const Doing what = CHORES[(int)random(0, 5.99f)];
+    return what != did && setOff(what);
+  }
+
+  // Where in the room he does it
+  float place() const {
+    switch (plan) {
+      case READ: case NAP: return home.bed() + 96;
+      case WATCH: case RELAX: return home.chair() + 29;  // before the recliner, so that he can sit back into it
+      case COOK: return home.fridge() + 49;
+      case EAT: return home.seat();
+      case CLEAN: return home.dusty(0).from;
+      default: return home.width() / 2;
+    }
+  }
+
+  void arrive() {
+    const Doing what = plan;
+    plan = IDLE;
+    if (home.room == House::OUTSIDE) outing = random(40, 70), chores = (int)random(4, 7.9f);
+    if (what != IDLE) chores--, did = what;
+    start(what);
+  }
+
+  // The house, and the view of it, which goes with him
+  void live(float dt) {
+    outing -= dt;
+    // Furniture only gets in front of him, or behind him, when he is not where it is.
+    if (seat == UPRIGHT || seat == RECLINED || seat == AT_TABLE) home.front = true;
+    else if (seat == PROPPED_UP || seat == LYING) home.front |= settling >= 1;
+    else if (seat == ON_BED || settling >= 1 || !onFeet()) home.front = false;
+    const bool was = home.moving();
+    const float d = home.step(dt, up, onFeet() && level && calm > 0.4f && seat == STANDING);
+    if (d != 0) moveAll(home.right() * d);
+    if (was && !home.moving()) bumped = 2.5f;  // outdoors, things may fall on him at first
+  }
+
+  // Everything but the objects, which stay behind
+  void moveAll(Vec d) {
+    auto move = [&](Point &p) { p.p += d, p.was += d; };
+    for (Point &b : body) move(b);
+    for (Vec &t : target) t += d;
+    for (Vec &t : risen) t += d;
+    for (Foot &f : foot) f.at += d, f.from += d;
+    for (Puff &p : puffs) p.at += d;
+    for (Bubble &b : bubbles) b.at += d;
+    for (Butterfly &b : butterflies) b.at += d;
+    for (int i = 0; i < count; i++) things[i].move(d);
+    center += d;
+    goal += d;
+    rainbowAt += d;
+    burst.at += d;
+    for (Dropped &p : dropped) p.at += d;
+    move(dog.rump);
+    move(dog.chest);
+    dog.u += dot(d, dog.along);
+  }
+
+  bool asleep() const { return doing == NAP && since > 4.6f && since < 16; }
+
+  // Between his hands, or in one of them
+  Vec held() const { return (body[HAND_L].p + body[HAND_R].p) * 0.5f; }
+
+  // How far the food is above the pan, and the pan above the stove
+  void toss() {
+    home.use.toss = 0;
+    home.use.pan = {2 * cosf(staged * 7), 0};
+    for (float at : {2.2f, 4.3f}) {
+      const float t = (staged - at) / 0.8f;
+      if (t > 0 && t < 1) home.use.toss = 4 * t * (1 - t);
+      if (t > -0.3f && t < 0) home.use.pan.y = -1.5f * sinf(t * -10.47f);  // swings back first
+      else if (t >= 0 && t < 0.4f) home.use.pan.y = 9 * sinf(t * 7.85f);
+      else if (t > 0.95f && t < 1.35f) home.use.pan.y = -2 * sinf((t - 0.95f) * 7.85f);  // gives way when it lands
+    }
+  }
+
+  // Turn down the blanket, get in, and pull it up again. Then the hands follow its hem.
+  void intoBed(Pose &want, Vec &look) {
+    home.use.fold = since < 2.5f;
+    home.use.tucked = seat == LYING || (seat == PROPPED_UP && since > 2.7f && !(since > 17 && home.use.fold));
+    if (seat == STANDING) want.lean = 0.28f, want.nod = 0.1f, look = {0.6f, -1};
+    if (seat == ON_BED) want.handL = {-9, -30}, want.handR = {13, -27};  // leans on them
+    if (seat == PROPPED_UP) want.handL = {8, -24}, want.handR = {18, -22};
+    if (since < 0.8f || (since > 2.4f && since < 3.2f)) {
+      const Vec hem = home.at(home.hem() + 3, 37);
+      want.handL = reach(hem - right * 4), want.handR = reach(hem + right * 3);
+    }
+  }
+
+  // The place of every joint on a chair or in bed. The pose has the rest.
+  void aimSeated() {
+    static const struct { float hip, high, footL, highL, footR, highR; } SEATS[] = {
+        {0, 0, 0, 0, 0, 0},        {-8, 28, 23, 2, 17, 2},    {-6, 27, 41, 25, 36, 25},
+        {2, 26, 15, 2, 9, 2},      {96, 30, 104, 3, 93, 3},   {82, 29, 126, 24, 125, 22},
+        {100, 28, 145, 23, 145, 22}};
+    const auto &s = SEATS[seat];
+    const float u = seat <= RECLINED ? home.chair() : seat == AT_TABLE ? home.seat() : home.bed();
+    aimUpperBody(home.at(u + s.hip, s.high + bounce), home.right(), home.up());
+    const float wag = seat == RECLINED ? 2.5f * sinf(since * 2.6f) : 0;  // to the music
+    target[FOOT_L] = home.at(u + s.footL + wag, s.highL);
+    target[FOOT_R] = home.at(u + s.footR - wag, s.highR);
+    const float way = seat == ON_BED ? 0.4f : 1;
+    target[KNEE_L] = bend(target[HIP], target[FOOT_L], LEG, way);
+    target[KNEE_R] = bend(target[HIP], target[FOOT_R], LEG, way);
+  }
+
+  void settle(float dt) {
+    if (seat != STANDING) aimSeated();
+    if (settling >= 1) return;
+    settling = fminf(1, settling + dt / 0.85f);
+    const float t = smooth(settling);
+    for (int j = 0; j < JOINTS; j++) target[j] = mix(risen[j], target[j], t);
+    if (seat == RECLINED || seat == PROPPED_UP || seat == LYING) return;
+    // Whoever sits down or gets up leans forward.
+    const Vec over = toScreen({turn * 11, -3}) * sinf(settling * 3.14159f);
+    for (Joint j : {HEAD, NECK, ELBOW_L, HAND_L, ELBOW_R, HAND_R}) target[j] += over * (j == HEAD ? 1.4f : 1);
   }
 
   // -------------------------------------------------------------------------------------------
@@ -616,17 +684,39 @@ class Simulation {
       wish = NO_TRICK;
     }
     since += dt;
+    staged += dt;
     bumped -= dt;
-    blink = blink < -0.12f ? random(1.5f, 4) : blink - dt;
+    blink -= dt;
+    if (blink < -0.12f) {
+      blink = random(1.5f, 4);
+      glance = random(0, 1) < 0.5f ? 0 : random(-0.8f, 0.8f);
+    }
     const float speed = length(body[HIP].p - body[HIP].was) * 118;
     calm = upset < 0.16f && speed < 45 ? calm + dt : 0;
 
     if (weightless > 0.6f && doing != FLOAT) start(FLOAT);
     if (onFeet() && upset > 0.62f) fall();
+    if (seat != STANDING && !home.fits(up)) fall();  // out of his bed
+    facing = 0;
+    errand = false;
+    hop = bounce = 0;
+    face = PLAIN;
+    tools[0].wanted = tools[1].wanted = NOTHING;
 
-    Pose want = {0.985f, 0, {-10, -31}, {10, -31}, 0};
+    Pose want = {0.985f, 0, {-10, -31}, {10, -31}, 0, 0};
     float muscle = 1;
     Vec look = {0, 0};
+    // Each arm goes with the leg on the other side.
+    auto stride = [&](float way, float swing, float lean) {
+      swing *= clamp(dot(foot[1].at - foot[0].at, right) / (2 * STEP), -1, 1) * fabsf(turn);
+      const float side = 9 * (1 - fabsf(turn)), high = -31 + 0.22f * fabsf(swing);
+      want.hip = 1;
+      want.lean = lean * way;
+      want.nod = -0.5f * lean * way + 0.03f * sinf(swing * 0.2f);
+      want.handL = {-side + swing + 2 * way, high + 0.15f * swing * way};
+      want.handR = {side - swing + 2 * way, high - 0.15f * swing * way};
+      look = {way, 0};
+    };
 
     switch (doing) {
       case TUMBLE:
@@ -641,7 +731,6 @@ class Simulation {
         else if (since > (offended > 1 ? 1.3f : 0.5f)) {
           start(GET_UP);
           center = body[HIP].p;
-          center = body[HIP].p;
           walking = turn = 0;
           tall = 14;
           foot[0] = {body[FOOT_L].p, body[FOOT_L].p, 1};
@@ -651,7 +740,7 @@ class Simulation {
 
       case GET_UP:  // on his hands first, then a wobbly rise
         if (since < 0.9f) {
-          want = {0.4f, 0.75f, {2, -33}, {18, -31}, 0.2f};
+          want = {0.4f, 0.75f, {2, -33}, {18, -31}, 0.2f + 0.22f * sinf(since * 21) * clamp(2 - since * 3, 0, 1), 0};  // shakes his head
           muscle = 0.12f + since * 0.5f;
         } else {
           const float t = (since - 0.9f) / 1.1f;
@@ -689,6 +778,7 @@ class Simulation {
         want.handR = {25 + 2 * sinf(since * 21), 11 + 8 * sinf(since * 21)};
         want.handL = {-12, -23};
         want.lean = 0.05f * sinf(since * 10);
+        want.sway = 2 * sinf(since * 10);
         want.hip = 0.985f - 0.03f * fabsf(sinf(since * 10));
         if (since > 2.6f) {
           offended = 0;
@@ -698,26 +788,25 @@ class Simulation {
 
       case IDLE:
         want.hip = 0.985f + 0.008f * sinf(time * 2.4f);
+        want.sway = 2.4f * sinf(time * 0.7f);  // from one leg to the other
+        want.lean = want.sway * -0.013f;
+        want.nod = want.sway * 0.016f + 0.05f * glance;
         want.handL.y += sinf(time * 2.4f);
         want.handR.y += sinf(time * 2.4f);
+        look = {glance, 0};
         if (since > 1.6f) {
           const float r = random(0, 1);
           if (offended > 0) start(SHAKE_FIST);
-          else if (r < 0.5f && play()) break;
-          else if (r < 0.75f && level && walkTo(random(36 - roomL, roomR - 36))) break;
-          else start(r < 0.86f ? LOOK : r < 0.94f ? TAP : STRETCH);
+          else if ((home.room != House::OUTSIDE || outing < 0) && random(0, 1) < 0.75f && keepHouse()) break;
+          else if (r < (home.room == House::OUTSIDE ? 0.5f : 0.15f) && play()) break;
+          else if (r < 0.7f && level && walkTo(random(36 - roomL, roomR - 36))) break;
+          else start(r < 0.79f ? LOOK : r < 0.86f ? WAVE : r < 0.92f ? SCRATCH : r < 0.96f ? TAP : STRETCH);
         }
         break;
 
       case WALK: {
-        const float left = dot(goal - center, right), way = left > 0 ? 1 : -1;
-        // Each arm goes with the leg on the other side.
-        const float swing = clamp(dot(foot[1].at - foot[0].at, right) / (2 * STEP), -1, 1) * fabsf(turn);
-        want.hip = 1;
-        want.lean = 0.05f * way;
-        want.handL = {-9 * (1 - fabsf(turn)) + 12 * swing + 2 * way, -30};
-        want.handR = {9 * (1 - fabsf(turn)) - 12 * swing + 2 * way, -30};
-        look = {way, 0};
+        const float left = dot(goal - center, right);
+        stride(left > 0 ? 1 : -1, 15, 0.05f);
         if (fabsf(left) < 2 || !level || (left > 0 ? roomR : roomL) < 28) start(wantBall && hasBall ? SOCCER : IDLE);
         break;
       }
@@ -729,18 +818,65 @@ class Simulation {
         if (since > 2.4f) start(IDLE);
         break;
 
-      case STRETCH:
-        want.handL = {-25, 20};
-        want.handR = {25, 20};
-        want.hip = 1;
-        want.lean = 0.16f * sinf(since * 3);
-        look = {0, 0.8f};
+      case STRETCH: {  // slowly up on his toes, with a yawn, and down again
+        const float t = smooth(since / 0.8f) * smooth((2.7f - since) / 0.6f), bow = 0.15f * sinf(since * 2.6f);
+        want.handL = mix({-10, -31}, {-20 + 50 * bow, 26}, t);
+        want.handR = mix({10, -31}, {20 + 50 * bow, 26}, t);
+        want.hip = 0.985f + 0.015f * t;
+        want.lean = bow * t;
+        want.nod = -0.5f * bow * t;
+        look = {0, 0.8f * t};
+        if (since > 0.4f && since < 2.1f) face = YAWNS;
+        if (since > 2.8f) start(IDLE);
+        break;
+      }
+
+      case CHEER: {  // three jumps for joy
+        const float t = since - 0.6f * floorf(since / 0.6f), air = (t - 0.18f) / 0.34f;
+        face = LAUGHS;
+        look = {0, 0.5f};
+        if (since > 1.8f) {
+          want.handL = {-22, 22}, want.handR = {22, 22};
+          if (since > 2.3f) start(IDLE);
+        } else if (air < 0) {  // down first, to get up
+          want.hip = 0.84f;
+          want.handL = {-17, -18}, want.handR = {17, -18};
+        } else if (air < 1) {
+          hop = 15 * 4 * air * (1 - air);
+          want.hip = 1;
+          want.handL = {-21, 25}, want.handR = {21, 25};
+        } else {
+          want.hip = 0.88f;
+          want.handL = {-24, 12}, want.handR = {24, 12};
+        }
+        break;
+      }
+
+      case WAVE:  // to whoever is watching
+        want.handR = {21 + 7 * sinf(since * 13), 21 - 2 * fabsf(sinf(since * 13))};
+        want.sway = -2;
+        want.lean = 0.05f;
+        want.nod = 0.12f + 0.05f * sinf(since * 6.5f);
+        face = LAUGHS;
+        if (since > 1.9f) start(IDLE);
+        break;
+
+      case SCRATCH:  // now what was it?
+        want.handR = {8 + 3 * sinf(since * 19), 32};
+        want.handL = {-12, -23};
+        want.nod = -0.14f;
+        want.sway = 2;
+        look = {-0.7f, 0.8f};
         if (since > 2.1f) start(IDLE);
         break;
 
       case TAP:  // hands on his hips, waiting
         want.handL = {-12, -23};
         want.handR = {12, -23};
+        want.sway = -2.5f;
+        want.lean = 0.03f;
+        want.nod = -0.06f + 0.05f * sinf(since * 8);
+        look = {glance, 0.3f};
         if (since > 2.5f) start(IDLE);
         break;
 
@@ -749,16 +885,42 @@ class Simulation {
         Vec &hand = side > 0 ? want.handR : want.handL, &other = side > 0 ? want.handL : want.handR;
         const float done = spell == FIREWORKS ? 5.2f : spell == BUTTERFLIES ? 4.4f : 3.9f;
         look = {side * 0.7f, 0.6f};
-        if (since < 1.9f) {  // round and round
-          hand = {side * (19 + 6 * cosf(since * 9)), 14 + 7 * sinf(since * 9)};
+        Vec point = {side * 0.5f, 0.87f};
+        if (since < 0.3f) {  // out of his sleeve
+          hand = {side * 8.0f, -24};
+        } else if (since < 1.7f) {  // round and round, while he sways along
+          const float a = since * 9;
+          hand = {side * (19 + 6 * cosf(a)), 14 + 7 * sinf(a)};
+          point = {side * (0.5f + 0.35f * cosf(a - 0.8f)), 0.87f + 0.3f * sinf(a - 0.8f)};
+          want.sway = side * 2 * cosf(a);
+          want.lean = side * 0.03f * sinf(a);
+          other = {side * -17.0f, -20};
+        } else if (since < 1.95f) {  // winds up
+          hand = {side * 6.0f, 25};
+          point = {side * -0.5f, 0.87f};
+          want.lean = -0.13f * side;
+          want.hip = 0.94f;
+          other = {side * -20.0f, -12};
         } else if (since < done) {
           hand = aims() ? Vec{side * 31.0f, 2} : Vec{side * 17.0f, 26};
-          want.lean = (aims() ? 0.07f : -0.05f) * side;
+          point = aims() ? Vec{side * 0.95f, 0.3f} : Vec{side * 0.2f, 0.98f};
+          want.lean = (aims() ? 0.1f : -0.05f) * side;
+          want.sway = aims() ? side * 3 : 0;
+          other = {side * -22.0f, -14};
           if (!aims()) look = {side * 0.4f, 1};
-        } else {  // ta-da
+        } else if (since < done + 0.7f) {  // ta-da
           hand = {side * 24.0f, 21};
           other = {side * -24.0f, 21};
+          face = LAUGHS;
+        } else {  // and a bow
+          want.lean = 0.55f * side;
+          want.nod = 0.3f * side;
+          want.hip = 0.95f;
+          hand = {side * 7.0f, -17};
+          other = {side * -27.0f, 6};
+          look = {0, -1};
         }
+        if (since < done + 0.6f) hold(side > 0, WAND_, point);
         nextSpark -= dt;
         if (since > 0.4f && since < 2.2f && nextSpark < 0) sparks(tip, 1, 26, shade(hue++)), nextSpark = 0.045f;
         if (since > 2.05f && !cast) conjure(tip);
@@ -767,31 +929,39 @@ class Simulation {
           look = watch(things[charmed].center());
           if (since > done) charmed = -1;
         }
-        if (since > done + 1.1f) start(IDLE);
+        if (since > done + 1.5f) start(IDLE);
         break;
       }
 
       case BUBBLES: {  // dip, blow, and once more
         Vec &hand = side > 0 ? want.handR : want.handL, &other = side > 0 ? want.handL : want.handR;
         const float t = since < 3 ? since : since - 3;
-        other = {side * 6.0f, -20};  // the bottle
+        other = {side * 7.0f, -20};  // the bottle
         look = {(float)side, 0};
-        if (t < 0.65f) {
-          hand = {side * 9.0f, -12};
+        Vec point = {side * 0.1f, 1};
+        if (t < 0.75f) {  // the ring goes in
+          point = {side * 0.25f, -1};
+          hand = {side * 10.0f, -1 - 5 * sinf(clamp(t - 0.25f, 0, 0.5f) * 6.2832f)};
           look.y = -1;
+          want.nod = 0.12f * side;
         } else {
-          hand = {side * 23.0f, 3};
+          hand = {side * 23.0f, 2};
+          if (t < 1.05f) want.lean = -0.1f * side, want.nod = -0.1f * side, want.hip = 1;  // a deep breath
+          else if (t < 2.5f) want.lean = 0.09f * side, want.nod = 0.06f * side;
+          else face = LAUGHS, look.y = 0.7f;
         }
+        if (since < 6.1f) hold(side > 0, RING, point), hold(side < 0, BOTTLE);
         nextSpark -= dt;
         if (blowing() && nextSpark < 0) {
           for (Bubble &b : bubbles)
             if (b.r <= 0) {
-              b = {wandTip(), toScreen({side * random(35, 130), random(-25, 45)}), random(2.5f, 8), random(4, 9)};
+              b = {wandTip(), toScreen({side * random(35, 130), random(-25, 45)}), blown, random(4, 9)};
               break;
             }
-          nextSpark = random(0.16f, 0.34f);
+          nextSpark = blowTime = random(0.18f, 0.36f);
+          blown = random(2.5f, 8);
         }
-        if (since > 6.2f) start(IDLE);
+        if (since > 6.3f) start(IDLE);
         break;
       }
 
@@ -800,8 +970,12 @@ class Simulation {
           start(hasBall ? CHASE : IDLE);
           break;
         }
-        want.handL = {-17, -24};
-        want.handR = {17, -24};
+        // His weight is on the other leg, and his arms keep him in balance.
+        want.sway = (lift[0] - lift[1]) * 3.5f;
+        want.lean = (lift[0] - lift[1]) * 0.07f;
+        want.hip = 0.985f - 0.03f * fmaxf(0, 1 - sinceKick * 5);
+        want.handL = {-18 - 6 * lift[1], -23 + 13 * lift[1]};
+        want.handR = {18 + 6 * lift[0], -23 + 13 * lift[0]};
         look = watch(soccer.center());
         juggle(dt);
         break;
@@ -812,7 +986,12 @@ class Simulation {
         if (beat < beats) beat += dt / fmaxf(0.36f, 0.62f - 0.02f * beat);  // faster and faster
         else beat += dt / 0.6f;
         const float part = beat - (int)beat, out = sinf(part * 3.14159f);
-        hand = {side * (21 + 5 * cosf(part * 6.2832f)), -11};
+        hand = {side * (20 + 7 * cosf(part * 6.2832f)), -11 + 2 * sinf(part * 6.2832f)};
+        (side > 0 ? want.handL : want.handR) = {side * -15.0f, -22 - 3 * out};
+        want.hip = 0.975f - 0.03f * cosf(part * 6.2832f);  // with a spring in his knees
+        want.sway = side * 1.5f * cosf(part * 6.2832f);
+        want.nod = side * 0.05f * cosf(part * 6.2832f);
+        if (beat < beats + 1) hold(side > 0, PADDLE_, {side * 0.18f * cosf(part * 6.2832f), 1});
         const Vec from = paddle();
         if (beat < beats) {
           paddled = from + toScreen({side * (4 + 36 * out), 8 * out});
@@ -829,7 +1008,7 @@ class Simulation {
           start(FLAIL);
         } else {
           paddled = from + toScreen({side * 2.0f, -14});
-          if (beat > beats + 1) start(STRETCH);
+          if (beat > beats + 1) start(CHEER);
         }
         look = {(float)side, -0.3f};
         break;
@@ -862,7 +1041,351 @@ class Simulation {
           lastPuff().kind = Puff::HEART;
           nextSpark = 0.38f;
         }
+        if (since > 0.5f) face = BLISS;
         if (since > 3.6f || dog.doing != Dog::SIT) start(IDLE);
+        break;
+      }
+
+      case GO: {  // through as many doors as it takes
+        const bool there = home.room == planRoom;
+        const float by = there ? place() - home.along(center) : planRoom > home.room ? 60 : -60, way = by > 0 ? 1 : -1;
+        goal = center + right * by;
+        stride(way, 17, 0.07f);
+        if (carrying) want.handL = {way * 21, -14}, want.handR = {way * 27, -14}, want.lean = 0, look.y = -0.4f;
+        if (home.moving()) break;
+        if (!level || !home.fits(up) || since > 60) start(IDLE);
+        else if (there && fabsf(by) < 3) arrive();
+        else if (!there && (way > 0 ? roomR : roomL) < 34) home.go(way);
+        break;
+      }
+
+      case READ: {  // until the lamp goes out
+        facing = 1;
+        constexpr float OUT = 17;  // when he puts the book away
+        intoBed(want, look);
+        if (since > 17.6f) home.use.fold = true;  // out again
+        sit(since < 0.75f ? STANDING : since < 1.6f || (since > 18 && home.turnedDown()) ? ON_BED : PROPPED_UP);
+        const bool reading = since > 3.4f && since < OUT;
+        const Vec lamp = home.at(home.bed() + 20, 46);
+        home.use.lamp = since > 2.7f && since < OUT + 0.45f;
+        home.use.dim = home.use.lamp ? 0.75f : 0;
+        home.use.recline = seat == PROPPED_UP;
+        if (seat == PROPPED_UP) {
+          want.lean = -0.72f;
+          want.nod = 0.42f;
+          if (fabsf(since - 2.65f) < 0.3f || fabsf(since - OUT - 0.35f) < 0.3f) want.handL = reach(lamp), look = {-0.9f, 0};  // the switch
+        }
+        if (reading) {
+          const float breath = sinf(since * 1.6f), page = pageTurn();
+          want.handL = {11, -5 + 0.7f * breath};
+          want.handR = {31, -5 + 0.7f * breath};
+          hold(0, BOOK, {0.02f * breath, 1});
+          if (page > 0) want.handR = {21 + 10 * cosf(page * 3.14159f), -3 + 9 * sinf(page * 3.14159f)};
+          const float line = since * 0.9f - floorf(since * 0.9f);
+          look = {0.55f + 0.45f * line, -0.6f - 0.15f * sinf(since * 0.45f)};  // along the lines
+          if (since > 8.3f && since < 10) face = LAUGHS, want.nod += 0.06f * sinf(since * 24), want.lean += 0.015f * sinf(since * 24);
+          if (since > 13.6f && since < 15.4f) {  // it gets late
+            face = YAWNS;
+            want.nod = 0.15f;
+            if (page <= 0) want.handR = {19, 9};
+          }
+        }
+        if (since > 16.4f && since < 16.5f && random(0, 1) < 0.05f) {  // too tired to get up
+          did = NAP;
+          start(NAP);
+          since = 2.6f;
+        }
+        if (seat == ON_BED && since > 18 && settling >= 1) start(IDLE);
+        break;
+      }
+
+      case NAP: {
+        facing = 1;
+        intoBed(want, look);
+        if (since > 18) home.use.fold = true;
+        sit(since < 0.75f ? STANDING : since < 1.6f || (since > 18 && home.turnedDown()) ? ON_BED : since < 2.75f || since > 16.2f ? PROPPED_UP : LYING);
+        home.use.dim = since > 3 && since < 16 ? 0.65f : 0;
+        if (seat == LYING) {
+          const bool turned = since > 10 && since < 13;  // in his sleep
+          want.lean = -1.5f;
+          want.nod = turned ? 0.08f : 0.3f;
+          want.handL = {30, 3};
+          want.handR = {turned ? 18.0f : 27.0f, 5 + 0.9f * sinf(since * 1.9f)};
+          look = {0, asleep() ? 0.0f : 0.4f};
+          if (since < 4.6f) face = since < 3.8f ? YAWNS : BLISS;
+        } else if (seat == PROPPED_UP) {
+          want.lean = -0.6f;
+          want.nod = 0.35f;
+          if (since > 16.2f) {  // wide awake, almost
+            const float t = smooth((since - 16.5f) / 0.5f) * smooth((18 - since) / 0.4f);
+            want.handL = mix({12, -20}, {-22, 24}, t);
+            want.handR = mix({20, -18}, {21, 26}, t);
+            face = t > 0.3f ? YAWNS : PLAIN;
+          }
+        }
+        if (seat == ON_BED && since > 18 && settling >= 1) start(IDLE);
+        break;
+      }
+
+      case WATCH: {
+        facing = 1;
+        sit(since < 0.3f || since > 24 ? STANDING : UPRIGHT);
+        if (since > 24 && settling >= 1) start(IDLE);
+        home.use.tv = since > 1.7f && since < 23.4f;
+        home.use.dim = home.use.tv ? 0.55f : 0;
+        if (seat == STANDING) break;
+        const float t = home.shown();
+        want.lean = -0.1f;
+        look = {1, -0.15f};
+        want.handL = {13, -25};
+        want.handR = {16, -22};
+        const bool remote = since > 0.9f && since < 2.2f;
+        const bool off = since > 22.8f;
+        if (remote || off) {
+          want.handR = {27, -5 + (fabsf(since - (off ? 23.4f : 1.7f)) < 0.12f ? -2.5f : 0)};  // click
+          hold(1, REMOTE, {0.35f, 1});
+        }
+        if (since < 2.2f || off) break;
+        const Vec lap = reach(home.at(home.chair() + 9, 37));
+        want.handL = lap;
+        hold(0, POPCORN);
+        if (!home.exciting()) {  // a handful, up it goes, and chew
+          const float bite = since * 0.62f - floorf(since * 0.62f), up = smooth(bite * 5) * smooth((0.45f - bite) * 7);
+          want.handR = mix(lap + Vec{1, 8}, reach(mouth()), up);
+          face = bite > 0.36f && bite < 0.95f ? CHEWS : PLAIN;
+          if (home.programme() == House::DANCE) want.nod = 0.09f * sinf(t * 6), want.lean += 0.03f * sinf(t * 6);
+          if (home.programme() == House::STORM && t > 2.8f) want.lean = 0.12f, look.y = 0.1f;  // on the edge of his seat
+          nextSpark = 0;
+        } else if (home.programme() == House::SOCCER_MATCH) {  // it's in!
+          const float jump = fabsf(sinf(t * 9));
+          want.handL = {-15, 27 + 2 * jump};
+          want.handR = {21, 25 + 3 * jump};
+          want.lean = 0.03f;
+          home.use.recline = 0;
+          bounce = 5 * jump;
+          face = LAUGHS;
+          hold(0, POPCORN, {-0.25f * jump, 1});
+          if (nextSpark <= 0) popcorn(8), nextSpark = 9;
+        } else if (home.programme() == House::STORM) {  // he can hardly watch
+          want.lean = -0.24f + 0.012f * sinf(since * 40);
+          want.handR = reach(mouth()) + Vec{2, -2};
+          face = GASPS;
+          if (nextSpark <= 0) popcorn(3), nextSpark = 9;
+        } else {  // he dances along
+          const float beat = sinf(t * 6);
+          want.lean = 0.09f * beat;
+          want.nod = -0.12f * beat;
+          want.handR = {20 + 4 * beat, 12 + 8 * beat};
+          want.handL = lap + Vec{0, 3 + 3 * beat};
+          face = LAUGHS;
+        }
+        break;
+      }
+
+      case RELAX: {
+        facing = 1;
+        const bool back = since > 1.5f && since < 17.5f;
+        sit(since < 0.3f || since > 18.7f ? STANDING : back ? RECLINED : UPRIGHT);
+        if (since > 18.7f && settling >= 1) start(IDLE);
+        home.use.recline = back;
+        if (seat == STANDING) break;
+        const float beat = sinf(since * 2.6f), cycle = since / 5.2f - floorf(since / 5.2f);
+        want.lean = back ? -0.62f : -0.1f;
+        want.nod = (back ? 0.25f : 0) + 0.05f * beat;  // to the music
+        want.handL = back && since > 10 ? Vec{-13, 14} : Vec{10, -27};  // later on behind his head
+        // A sip now and then, and how good that is
+        const float sip = back ? smooth(cycle * 7) * smooth((0.36f - cycle) * 7) : 0;
+        want.handR = mix({24, -15 + 0.8f * beat}, reach(mouth()) + Vec{3, -5}, sip);
+        if (since > 1 && since < 18.2f) hold(1, MUG, {-0.6f * sip, 1});
+        look = {0.5f, 0.3f - 0.8f * sip};
+        if (back && cycle > 0.4f) face = BLISS;
+        break;
+      }
+
+      case COOK: {
+        const float st = home.stove(), at = home.board();
+        nextSpark -= dt;
+        if (!level) {
+          start(IDLE);
+          break;
+        }
+        if (stage == 0) {  // what is there?
+          facing = -1;
+          if (since < 0.05f) home.dish = (int)random(0, 2.99f);
+          home.use.fridge = staged > 0.6f && staged < 2.2f;
+          const Vec handle = home.at(home.fridge() + 27 - 22 * (staged > 0.6f && staged < 1 ? (staged - 0.6f) * 2.5f : 0), 56);
+          if (staged < 1) want.handL = reach(handle), want.lean = -0.08f;
+          else if (staged < 1.7f) want.handL = reach(home.at(home.fridge() + 24, 48)), want.lean = -0.16f, want.nod = -0.1f;
+          else want.handL = {-17, -14};
+          if (staged > 1.45f) hold(0, CARROT, {-0.5f, 0.9f});
+          look = {-0.9f, staged < 1.7f ? -0.5f : 0};
+          if (staged > 1.9f) face = LAUGHS;
+          if (staged > 2.5f) nextStage();
+        } else if (stage == 1) {  // to the worktop with it
+          const float by = st - 34 - home.along(center);
+          errand = true;
+          goal = center + right * by;
+          stride(by > 0 ? 1 : -1, 17, 0.07f);
+          want.handL = {15, -13};
+          hold(0, CARROT, {0.5f, 0.9f});
+          if (fabsf(by) < 3 || staged > 8) nextStage();
+        } else if (stage == 2) {  // chop, chop
+          facing = -1;
+          look = {-0.9f, -0.9f};
+          const float t = staged - 1.1f, cut = clamp(t / 2.6f, 0, 1);
+          want.lean = -0.1f;
+          want.handR = reach(home.at(at + 13, 53));
+          if (staged < 0.6f) {
+            want.handL = reach(home.at(at, 54));
+            if (staged < 0.45f) hold(0, CARROT, {-1, 0.1f});
+          } else {
+            const float chop = fabsf(sinf(staged * 13));
+            want.handL = reach(home.at(at + 1 - 5 * cut, 53 + 7 * chop));
+            hold(0, KNIFE, {-0.97f, 0.12f + 0.25f * chop});
+            want.nod = -0.02f * chop;
+            if (t > 0 && cut < 1 && nextSpark < 0) sparks(home.at(at - 3, 51), 1, 45, random(0, 1) < 0.35f ? LEAF : THING + 4), nextSpark = 0.16f;
+          }
+          home.use.carrot = staged < 0.45f ? 0 : 1 - cut;
+          home.use.chips = cut;
+          if (staged > 3.9f) nextStage();
+        } else if (stage == 3) {  // into the pan, and up in the air
+          const Vec pan = home.at(st, 60);
+          home.use.burner = true;
+          home.use.food = smooth((staged - 0.7f) * 3);
+          home.use.chips = staged < 0.2f ? 1 : 0;
+          facing = staged < 0.25f ? -1 : 1;
+          if (staged < 0.75f) {
+            want.handL = staged < 0.25f ? reach(home.at(at, 54)) : reach(pan);
+            if (staged > 0.12f && staged < 0.65f) hold(0, CHIPS);
+          } else {
+            want.handL = {-10, -24};
+          }
+          toss();
+          want.handR = reach(home.at(st - 21 + home.use.pan.x, 54 + home.use.pan.y));
+          want.hip = 0.985f - 0.02f * clamp(-home.use.pan.y, 0, 2);
+          look = {0.9f, home.use.toss > 0 ? 0.6f * home.use.toss : -0.8f};
+          want.nod = home.use.toss > 0 ? -0.08f : 0.03f;
+          if (home.use.toss > 0) face = LAUGHS;
+          if (nextSpark < 0) puff(pan + right * random(-6, 6), up * random(25, 45)), nextSpark = staged < 1.2f ? 0.08f : 0.26f;
+          if (staged > 5.8f) nextStage();
+        } else {  // onto a plate from the cupboard
+          facing = 1;
+          const Vec shelf = home.at(st - 60, 108);
+          carrying = staged > 0.5f;
+          if (staged < 0.05f) meal = 0;
+          want.handL = staged < 0.55f ? reach(shelf) : Vec{17, -10};
+          want.handR = staged < 1.9f ? reach(home.at(st - 21, 54 + home.use.pan.y)) : Vec{27, -14};
+          const float fly = (staged - 1.1f) / 0.6f;
+          home.use.food = fly < 0;
+          home.use.pan = {0, fly > -0.4f && fly < 0 ? -2.0f : fly >= 0 && fly < 0.6f ? 10 * sinf(fly * 5.236f) : 0};
+          if (fly >= 1 && meal == 0) meal = 1, sparks(tray(), 4, 40, WHITE);
+          look = staged < 0.55f ? Vec{-0.5f, 0.9f} : Vec{0.8f, fly > 0 && fly < 1 ? 0.4f : -0.4f};
+          if (staged > 1.8f) face = LAUGHS;
+          if (staged > 2.5f && !setOff(EAT)) carrying = false, start(IDLE);
+        }
+        break;
+      }
+
+      case EAT: {
+        facing = 1;
+        sit(since < 0.35f ? STANDING : AT_TABLE);
+        home.use.chair = true;
+        const Vec plate = home.at(home.table() - 22, 48);
+        const float bites = clamp((since - 1.9f) / 1.7f, 0, 6), part = bites - floorf(bites);
+        want.lean = 0.06f;
+        if (carrying) {  // it goes on the table when he sits
+          want.handL = seat == AT_TABLE ? reach(plate - right * 3) : Vec{21, -14};
+          want.handR = seat == AT_TABLE ? reach(plate + right * 3) : Vec{27, -14};
+          look = {0.8f, -0.6f};
+          if (since > 1.35f) carrying = false, home.served = 1;
+          break;
+        }
+        home.served = bites < 6 ? 1 - floorf(bites) / 6.5f : 0.01f;
+        want.handL = reach(home.at(home.table() - 34, 46));
+        if (since < 1.9f) {
+          want.handR = {20, -4};
+          look = {0.8f, -0.7f};
+          hold(1, FORK, {0.6f, -0.8f});
+          face = LAUGHS;
+        } else if (bites < 6) {  // down to the plate, up to his mouth, and chew
+          const float up = smooth((part - 0.24f) * 5) * smooth((0.72f - part) * 6), dig = part < 0.24f ? sinf(part * 13.09f) : 0;
+          want.handR = mix(reach(plate) + Vec{-3, 9 - 4 * dig}, reach(mouth()) + Vec{7, -2}, up);
+          want.lean += 0.05f * (1 - up);
+          hold(1, FORK, mix({0.45f, -0.9f}, {-0.95f, 0.3f}, up));
+          look = {0.7f, -0.7f + 0.4f * up};
+          face = part > 0.56f || (part < 0.2f && bites >= 1) ? CHEWS : PLAIN;
+        } else {  // that was good
+          want.lean = -0.12f;
+          want.handL = {7, -27};
+          want.handR = {11 + 2.5f * sinf(since * 8), -23 + 3 * cosf(since * 8)};
+          look = {0.4f, 0.4f};
+          face = since < 13 ? CHEWS : BLISS;
+        }
+        if (since > 14.6f) start(IDLE);
+        break;
+      }
+
+      case CLEAN: {  // here and there with the feather duster, then along the floor with a broom
+        nextSpark -= dt;
+        if (!level) {
+          start(IDLE);
+          break;
+        }
+        const House::Spot spot = home.dusty(stage >= 2);
+        const float here = home.along(center);
+        const int way = spot.u > spot.from ? 1 : -1;
+        Vec &hand = way > 0 ? want.handR : want.handL, &other = way > 0 ? want.handL : want.handR;
+        if (stage == 0 || stage == 2) {  // over there
+          const float by = spot.from - here;
+          errand = true;
+          goal = center + right * by;
+          stride(by > 0 ? 1 : -1, 15, 0.06f);
+          if (stage == 2) hold(way > 0, DUSTER, {0.3f * way, 0.95f});
+          if (fabsf(by) < 3 || staged > 8) nextStage();
+        } else if (stage == 1 || stage == 3) {
+          side = way;
+          facing = 0.6f * way;
+          const Vec at = home.at(spot.u + 6 * sinf(staged * 11), spot.v + 2.5f * cosf(staged * 22));
+          Vec to = reach(at);
+          to = to * (1 / (length(to) + 0.01f));
+          hold(way > 0, DUSTER, to + Vec{0.35f * cosf(staged * 11), 0});
+          hand = reach(at) - to * 15;
+          other = {way * -12.0f, -23};
+          want.lean = 0.09f * way;
+          want.hip = spot.v > 100 ? 1 : 0.97f;
+          want.nod = 0.04f * sinf(staged * 11);
+          look = watch(at);
+          if (staged > 0.35f && staged < 2 && nextSpark < 0) puff(at, up * random(-26, 8) + right * random(-26, 26)), nextSpark = 0.13f;
+          if (staged > 2.3f) {
+            for (int k = 0; k < 4; k++) sparks(home.at(spot.u + random(-9, 9), spot.v + random(-5, 5)), 1, 16, WHITE);  // it shines
+            nextStage();
+            sweeping = here > home.width() / 2 ? -1 : 1;
+          }
+        } else if (stage == 4) {  // to the nearest corner
+          const float by = home.width() / 2 - sweeping * (home.width() / 2 - 40) - here;
+          errand = true;
+          goal = center + right * by;
+          stride(by > 0 ? 1 : -1, 15, 0.06f);
+          if (fabsf(by) < 3 || staged > 8) nextStage();
+        } else {
+          const float left = sweeping * (home.width() / 2 - here) + home.width() / 2 - 44, s = sinf(staged * 7);
+          facing = sweeping;
+          errand = staged > 0.5f;
+          goal = center + right * (left * sweeping);
+          // The hands follow the broom, which has its brush on the floor.
+          const Vec brush = home.at(here + sweeping * (27 + 9 * s), 7), n = home.right() * (sweeping * (-0.3f - 0.08f * s)) + home.up() * 0.95f;
+          (sweeping > 0 ? want.handR : want.handL) = reach(brush + n * 45);
+          (sweeping > 0 ? want.handL : want.handR) = reach(brush + n * 60);
+          hold(sweeping > 0, BROOM, {sweeping * (-0.3f - 0.08f * s), 0.95f});
+          want.lean = (0.14f + 0.03f * s) * sweeping;
+          want.nod = 0.1f * sweeping;
+          look = {0.7f * sweeping, -1};
+          if (errand && nextSpark < 0 && s > 0.3f) puff(brush + right * (sweeping * 6), up * random(8, 26) + right * (sweeping * random(20, 50))), nextSpark = 0.1f;
+          if (left < 4 || staged > 20) {
+            for (int k = 0; k < 9; k++) sparks(home.at(random(20, home.width() - 20), random(8, 110)), 1, 14, k & 1 ? WHITE : SKY);
+            start(TAP);  // and he is proud of it
+          }
+        }
         break;
       }
 
@@ -889,13 +1412,14 @@ class Simulation {
     pose.hip += (want.hip - pose.hip) * ease;
     pose.lean += (want.lean - pose.lean) * ease;
     pose.nod += (want.nod - pose.nod) * ease;
+    pose.sway += (want.sway - pose.sway) * ease * 0.6f;
     pose.handL += (want.handL - pose.handL) * (ease * 1.6f);
     pose.handR += (want.handR - pose.handR) * (ease * 1.6f);
     gaze += (look - gaze) * ease;
     strength += (muscle - strength) * fminf(1, dt * (muscle < strength ? 40 : 8));
 
     if (doing == FLOAT) aimFloating();
-    else if (onFeet()) aimStanding(dt);
+    else if (onFeet()) aimStanding(dt), settle(dt);
     pester(dt);
   }
 
@@ -957,11 +1481,7 @@ class Simulation {
   Vec paddle() const { return hand() + toScreen({side * 3.0f, 10}); }
 
   // The magic wand's, or the ring for blowing bubbles
-  Vec wandTip() const {
-    const bool pointing = doing == WAND && since > 1.9f && since < 3.9f && aims();
-    const Vec d = doing == BUBBLES ? Vec{side * 0.1f, 1} : pointing ? Vec{side * 0.95f, 0.3f} : Vec{side * 0.5f, 0.87f};
-    return hand() + toScreen(d) * (doing == BUBBLES ? 13 : 17);
-  }
+  Vec wandTip() const { return hand() + toScreen(tools[side > 0].up) * (doing == BUBBLES ? 13 : 17); }
 
   bool blowing() const {
     const float t = since < 3 ? since : since - 3;
@@ -1121,7 +1641,7 @@ class Simulation {
       const int to = roomR > roomL ? 1 : -1;
       soccer.setSpeed(toScreen({to * random(170, 330), random(240, 400)}) * (1 / 118.4f));
       ballAge = 0;
-      start(STRETCH);
+      start(CHEER);
     }
   }
 
@@ -1447,7 +1967,21 @@ class Simulation {
       return true;
     }
     if (doing == GET_UP) return false;
+    if (home.moving() || home.turning()) return patience = fmaxf(patience, 3), false;
+    if (!rise()) return false;
     offended = 0;
+    if (trick >= A_SPELL && trick <= A_SPELL + PAINT && wanted > 0 && home.room != House::OUTSIDE) {  // his objects are outdoors
+      if (doing != GO || planRoom != House::OUTSIDE) setOff(IDLE, House::OUTSIDE);
+      patience = fmaxf(patience, 3);
+      return false;
+    }
+    if (trick >= AT_HOME) {
+      static const Doing WHAT[] = {READ, WATCH, COOK, NAP, CLEAN, RELAX, EAT};
+      if (trick == GO_OUT && home.room == House::OUTSIDE) return outing = fmaxf(outing, 30), true;
+      const bool can = trick == GO_OUT ? setOff(IDLE, House::OUTSIDE) : setOff(WHAT[trick - AT_HOME]);
+      if (can) patience = 15;
+      return can;
+    }
     switch (trick) {
       case A_WALK: {
         if (!level) return false;
@@ -1481,7 +2015,7 @@ class Simulation {
         dog.next = 0.6f;
         return true;
     }
-    if (trick >= A_SPELL && trick < TRICKS) {
+    if (trick >= A_SPELL && trick < AT_HOME) {
       takeOut(WAND);
       spell = trick - A_SPELL;
       if (count == 0 && spell <= PAINT) spell = HAT;
@@ -1543,7 +2077,7 @@ class Simulation {
   // Elbows point away from the body, or down if the hand is up, and back when he walks. out: -1 for the left one.
   float elbow(Vec hand, float out) const {
     const float free = clamp((-hand.y - hand.x * out) * 0.15f, -1, 1) * out;
-    return free + (-turn - free) * fabsf(turn);
+    return free + (-turn - free) * fabsf(turn) * clamp(1.5f - hand.y * 0.08f, 0, 1);  // also when he walks, if his hand is high
   }
   // Knees point a little outwards, and forward when he walks.
   float knee(float out) const { return out + (turn - out) * fabsf(turn); }
@@ -1566,13 +2100,14 @@ class Simulation {
     roomR = length(ground(center, right) - center);
     const float away = !level ? 0 : roomL < 32 && roomR > roomL + 4 ? 1 : roomR < 32 && roomL > roomR + 4 ? -1 : 0;
     if (away && doing >= IDLE && doing <= TAP && doing != WALK) walkTo(away * 30);
-    else if (away && doing != WALK && doing != CHASE) center += right * (away * 38 * dt);  // he is busy, so sideways
+    else if (away && doing != WALK && doing != CHASE && doing != GO && seat == STANDING) center += right * (away * 38 * dt);  // he is busy, so sideways
 
-    const bool moving = doing == WALK || doing == CHASE;
-    const float pace = doing == CHASE ? RUN : PACE, stride = doing == CHASE ? LEAP : STEP;
+    const bool sweeps = doing == CLEAN && stage == 5;
+    const bool moving = (doing == WALK || doing == CHASE || doing == GO || errand) && settling >= 1;
+    const float pace = doing == CHASE ? RUN : sweeps ? 28 : doing == GO || errand ? HURRY : PACE, stride = doing == CHASE ? LEAP : STEP;
     // He turns first, then walks, and slows down before he is there.
     const float left = moving ? dot(goal - center, right) : 0, way = left > 0 ? 1 : left < 0 ? -1 : 0;
-    turn += (way - turn) * fminf(1, dt * 9);
+    turn += ((moving ? way : facing) - turn) * fminf(1, dt * 9);
     const float speed = clamp(left * 4, -pace, pace) * clamp(turn * way * 1.5f - 0.5f, 0, 1);
     walking += clamp(speed - walking, -pace * 4.5f * dt, pace * 4.5f * dt);
     center += right * (walking * dt);
@@ -1604,10 +2139,10 @@ class Simulation {
         }
       }
       if (f.step < 1) {
-        f.step += dt / (strolling ? (doing == CHASE ? 0.19f : 0.3f) : 0.17f);
+        f.step += dt / (strolling ? (pace > HURRY ? 0.19f : pace == HURRY ? 0.23f : 0.3f) : 0.17f);
         if (f.step > 1) f.step = 1;
         const float s = f.step * f.step * (3 - 2 * f.step);
-        f.at = mix(f.from, to, s) + up * (sinf(f.step * 3.14159f) * 6);
+        f.at = mix(f.from, to, s) + up * (sinf(powf(f.step, 0.8f) * 3.14159f) * (pace >= HURRY && strolling ? 7.5f : 6));  // lifted at first
       } else {
         // The leg he stands on is as long as it is, so he comes down a little when it is not under him.
         const float beside = dot(f.at - center, right);
@@ -1617,12 +2152,15 @@ class Simulation {
     }
     for (int i = 0; i < 2; i++) target[i ? FOOT_R : FOOT_L] += toScreen({(i ? 6 : -6) * lift[i], 9 * lift[i]});
     if (doing == TAP) target[FOOT_R] += up * (fmaxf(0, sinf(since * 16)) * 5);
+    if (doing == SHAKE_FIST) target[FOOT_L] += up * (fmaxf(0, sinf(since * 10)) * 8);  // stamps on the ground
+    if (hop > 0)
+      for (Joint j : {FOOT_L, FOOT_R}) target[j] += up * hop;
 
     reach = fminf(reach, 2 * LEG - fabsf(rise) / 2);
     tall += clamp(reach - tall, -190 * dt, 190 * dt);  // not with a jerk when he stops
     reach = tall;
     center = (landL + landR) * 0.5f + up * reach + slide;
-    aimUpperBody(center, right, up);
+    aimUpperBody(center + right * pose.sway + up * hop, right, up);
     target[KNEE_L] = bend(target[HIP], target[FOOT_L], LEG, knee(-1));
     target[KNEE_R] = bend(target[HIP], target[FOOT_R], LEG, knee(1));
   }
@@ -1653,6 +2191,8 @@ class Simulation {
   }
 
   void addThings() {
+    if (home.moving()) return;
+    const int wanted = home.room == House::OUTSIDE ? this->wanted : 0;
     if (count > wanted) {
       count = wanted;
       if (thrown >= count) thrown = -1;
@@ -1727,6 +2267,7 @@ class Simulation {
       }
       t.angle += t.spin;
     };
+    const int count = home.moving() ? 0 : this->count;  // when they are out of sight, they can wait
     for (int i = 0; i < count; i++) fly(things[i]);
     if (hasBall && !dog.carrying) fly(soccer);
     if (dog.doing == Dog::LIMP)
@@ -1960,27 +2501,180 @@ class Simulation {
     }
   }
 
-  void drawToy(Scene &s) const {
-    const Vec h = hand(), tip = wandTip();
-    if (doing == WAND) {
-      s.line(h - (tip - h) * 0.2f, tip, 1.5f, THING + 3);
-      for (int k = 0; k < 3; k++) {  // a star
-        const float a = since * 2 + k * 1.0472f;
-        const Vec d = Vec{cosf(a), sinf(a)} * 5;
-        s.line(tip - d, tip + d, 0.9f, THING + 1);
+  // x and y are to its side and to its top, at is where he holds it, and k is how far it is out.
+  void drawProp(Scene &s, Prop prop, Vec at, Vec x, Vec y, float k) const {
+    auto p = [&](float a, float b) { return at + (x * a + y * b) * k; };
+    auto line = [&](float a, float b, float c, float d, float r, uint8_t color, int alpha = 32) { s.line(p(a, b), p(c, d), r * k, color, alpha); };
+    auto dot = [&](float a, float b, float r, uint8_t color) { s.dot(p(a, b), r * k, color); };
+    switch (prop) {
+      case NOTHING: break;
+      case WAND_:
+        line(0, -3.4f, 0, 17, 1.5f, THING + 3);
+        for (int i = 0; i < 3; i++) {  // a star
+          const float a = time * 2 + i * 1.0472f;
+          const Vec d = Vec{cosf(a), sinf(a)} * (5 * k);
+          s.line(p(0, 17) - d, p(0, 17) + d, 0.9f, THING + 1);
+        }
+        break;
+      case RING:
+        line(0, 0, 0, 8, 1.1f, THING + 1);
+        s.ring(p(0, 13), 4.6f * k, 1, THING + 1);
+        break;
+      case BOTTLE:
+        s.box(p(0, 1), x * (4.5f * k), 1.5f, THING + 6);
+        line(-2, 7, 2, 7, 1.2f, WHITE);
+        break;
+      case PADDLE_:
+        line(0, 0, 3, 10, 1.8f, DUST);
+        line(3, 11, 3, 18, 4, THING);  // seen from its edge, almost
+        break;
+      case BOOK: {
+        for (int i = -1; i <= 1; i += 2)
+          for (int j = -1; j <= 1; j += 2) s.box(p(9.5f + i * 5.6f, 4 + j * 3), x * (5.6f * k), 1, THING);
+        line(0, 13, 19, 13, 0.9f, WHITE);
+        line(9.5f, -4, 9.5f, 12, 0.6f, LEATHER_DARK);
+        line(12.5f, 7, 17, 7, 0.8f, THING + 1);
+        line(12.5f, 4, 15.5f, 4, 0.6f, THING + 1);
+        const float page = pageTurn();
+        if (page > 0) line(9.5f, 12, 9.5f + 9.5f * cosf(page * 3.14159f), 12 + 8 * sinf(page * 3.14159f), 1.1f, WHITE);
+        break;
       }
-    } else if (doing == BUBBLES) {
-      const Vec bottle = body[side > 0 ? HAND_L : HAND_R].p;
-      s.box(bottle + up * 1, right * 4.5f, 1.5f, THING + 6);
-      s.line(bottle + toScreen({-2, 7}), bottle + toScreen({2, 7}), 1.2f, WHITE);
-      s.line(h, h + (tip - h) * 0.62f, 1.1f, THING + 1);
-      s.ring(tip, 4.6f, 1, THING + 1);
-    } else if (doing == PADDLE) {
-      const Vec p = paddle();
-      s.line(p, paddled, 0.4f, DUST, 24);
-      s.line(h, p, 1.8f, DUST);
-      s.line(p + up * 1, p + up * 8, 4, THING);  // seen from its edge, almost
-      s.dot(paddled, 3.4f, THING + 1);
+      case REMOTE:
+        line(2, 0.5f, 8.5f, 1.5f, 1.9f, METAL);
+        dot(7, 1.6f, 0.9f, THING);
+        break;
+      case POPCORN:
+        line(-6, 4, 6, 4, 2.2f, WHITE);
+        for (int i = -1; i <= 1; i++) dot(i * 4.0f, 7, 2.2f, CREAM);
+        dot(-2, 8.6f, 2, CREAM);
+        dot(2, 8.6f, 2, CREAM);
+        line(-6, 2, 6, 2, 2.4f, THING);
+        break;
+      case MUG:
+        s.ring(p(6.5f, 3), 2.6f * k, 0.9f, THING + 2);
+        s.box(p(2, 3), x * (4.2f * k), 1, THING + 2);
+        if (doing != RELAX || k < 1) break;
+        for (int i = 0; i < 2; i++) {  // it steams
+          const float t = time * 0.5f + i * 0.5f, up = t - floorf(t);
+          s.dot(p(2, 9) + this->up * (11 * up) + right * (1.5f * sinf(t * 9)), 1.3f, WHITE, (int)(13 * (1 - up)));
+        }
+        break;
+      case CARROT:
+        line(0, -4, 0, 3, 1.9f, THING + 4);
+        line(0, -8, 0, -4, 1.1f, THING + 4);
+        line(0, 5, -2.5f, 10, 1, LEAF);
+        line(0, 5, 2.5f, 10, 1, LEAF);
+        break;
+      case CHIPS:
+        for (int i = -1; i <= 1; i++) dot(i * 3.0f, 4 - (i & 1), 1.6f, i ? THING + 4 : LEAF);
+        break;
+      case KNIFE:
+        line(0, -3, 0, 2, 1.6f, WOOD_DARK);
+        line(-0.8f, 4, -0.8f, 12, 1.4f, WHITE);
+        break;
+      case FORK:
+        line(0, -4, 0, 6, 0.8f, METAL);
+        line(-1.5f, 6.5f, -1.5f, 9, 0.5f, METAL);
+        line(1.5f, 6.5f, 1.5f, 9, 0.5f, METAL);
+        line(-1.5f, 6.5f, 1.5f, 6.5f, 0.6f, METAL);
+        if (doing == EAT && face == PLAIN && since > 2.2f) dot(0, 9, 1.7f, WOOD_LIGHT);  // a bite
+        break;
+      case DUSTER:
+        line(0, -4, 0, 15, 1.1f, WOOD_LIGHT);
+        for (int i = 0; i < 5; i++) {
+          const float a = i * 1.2566f + 0.5f * sinf(time * 12);
+          s.dot(p(3.6f * cosf(a), 15 + 3.6f * sinf(a)), 3.3f * k, i & 1 ? THING + 6 : THING + 3);
+        }
+        break;
+      case BROOM: {
+        line(0, -44, 0, 29, 1.2f, WOOD_LIGHT);
+        const float bend = -3 * sinf(staged * 7);
+        for (int i = -2; i <= 2; i++) line(i * 1.2f, -41, i * 3.0f + bend, -50, 1.5f, THING + 1);
+        line(-3, -40, 3, -40, 1.5f, THING);
+        break;
+      }
+      case PLATE:
+        line(-9, 0, 9, 0, 1.3f, WHITE);
+        break;
+    }
+  }
+
+  // 0 to 1 while he turns a page
+  float pageTurn() const {
+    const float t = since - 3.7f * floorf(since / 3.7f);
+    return doing == READ && since > 4 && t < 0.6f ? smooth(t / 0.6f) : 0;
+  }
+
+  // What he has in his hands, and what goes with it
+  void drawTools(Scene &s) const {
+    const Vec x = right, y = up;
+    for (const Dropped &d : dropped)
+      if (d.life > 0) {
+        const Vec a = {cosf(d.angle), sinf(d.angle)};
+        drawProp(s, d.prop, d.at, x * a.x + y * a.y, y * a.x - x * a.y, fminf(1, d.life * 3));
+      }
+    const Tool &bat = tools[side > 0];
+    const bool plays = doing == PADDLE && bat.prop == PADDLE_ && bat.size > 0.5f;
+    if (plays) s.line(paddle(), paddled, 0.4f, DUST, 24);
+    for (int i = 0; i < 2; i++) {
+      const Tool &t = tools[i];
+      if (t.prop == NOTHING || t.size <= 0) continue;
+      const Vec top = toScreen(t.up) * (1 / (length(t.up) + 0.01f));
+      const Vec at = body[i ? HAND_R : HAND_L].p;
+      // Its side is to his right, or to the other side for what he aims to the left.
+      drawProp(s, t.prop, at, {-top.y, top.x}, top, smooth(t.size));
+      if (t.prop == RING && blowing()) s.ring(wandTip() + right * (side * 2.0f), blown * (1 - clamp(nextSpark / blowTime, 0, 1)), 0.6f, THING + 7, 26);
+      s.dot(at, 3.4f, ink(4, i));
+      if (t.prop == BOOK || t.prop == BROOM) s.dot(body[i ? HAND_L : HAND_R].p, 3.4f, ink(4, !i));  // it takes two
+    }
+    if (plays) s.dot(paddled, 3.4f, THING + 1);
+    if (carried > 0 && carrying) {
+      home.drawMeal(s, tray(), meal, carried);
+      s.dot(body[HAND_L].p, 3.4f, ink(4, 0));
+      s.dot(body[HAND_R].p, 3.4f, ink(4, 1));
+    }
+  }
+
+  bool glasses() const { return doing == READ && seat == PROPPED_UP && since > 3.2f && since < 17.3f; }
+
+  // What is in the air at home
+  void drawAtHome(Scene &s) const {
+    const Vec x = home.right(), y = home.up();
+    if (doing == RELAX && since > 1.5f) {  // a tune
+      for (int k = 0; k < 2; k++) {
+        const float t = since * 0.35f + k * 0.5f, p = t - floorf(t);
+        const Vec at = body[HEAD].p + x * (22 + 7 * sinf(t * 9)) + y * (14 + 38 * p);
+        const int alpha = (int)(32 * fminf(1, 3 * fminf(p * 2, 1 - p)) * smooth(17.6f - since));
+        const uint8_t color = k ? THING + 1 : THING + 7;
+        s.dot(at, 2.1f, color, alpha);
+        s.line(at + x * 1.7f, at + x * 1.7f + y * 8, 0.6f, color, alpha);
+        s.line(at + x * 1.7f + y * 8, at + x * 4.5f + y * 6, 0.8f, color, alpha);
+      }
+    } else if (asleep()) {
+      for (int k = 0; k < 3; k++) {
+        const float t = since * 0.33f + k * 0.333f, p = t - floorf(t), z = 2 + 3.5f * p;
+        const Vec at = body[HEAD].p + x * (14 + 22 * p + 3 * sinf(t * 7)) + y * (18 + 42 * p);
+        const int alpha = (int)(32 * fminf(1, 2.5f * fminf(p * 3, 1 - p)));
+        s.line(at - x * z + y * z, at + x * z + y * z, 0.8f, WHITE, alpha);
+        s.line(at + x * z + y * z, at - x * z - y * z, 0.8f, WHITE, alpha);
+        s.line(at - x * z - y * z, at + x * z - y * z, 0.8f, WHITE, alpha);
+      }
+    } else if (doing == COOK && stage == 4) {  // from the pan to his plate
+      const float t = (staged - 1.1f) / 0.6f;
+      if (t > 0 && t < 1) home.drawFood(s, mix(home.at(home.stove(), 54), tray() + y * 3.4f, t) + y * (120 * t * (1 - t)), 1);
+    } else if (doing == CLEAN && stage == 5) {  // what he has swept together
+      const float more = fminf(1, staged / 4), u = home.along(center) + sweeping * 47;
+      for (int k = -1; k <= 1; k++) s.dot(home.at(u + k * 4 * more, 5 + (k ? 0 : 1.5f * more)), 0.6f + 2.4f * more, DUST, 24);
+    } else if (doing == SCRATCH) {  // ?
+      const Vec at = body[HEAD].p + toScreen({-20, 20 + 2 * sinf(since * 5)});
+      auto p = [&](float a, float b) { return at + toScreen({a, b}); };
+      const int alpha = (int)(32 * smooth(since * 4) * smooth((2.1f - since) * 5));
+      s.line(p(-3, 7), p(-1, 10), 1, THING + 1, alpha);
+      s.line(p(-1, 10), p(2.5f, 9), 1, THING + 1, alpha);
+      s.line(p(2.5f, 9), p(3, 6), 1, THING + 1, alpha);
+      s.line(p(3, 6), p(0, 3), 1, THING + 1, alpha);
+      s.line(p(0, 3), p(0, 1), 1, THING + 1, alpha);
+      s.dot(p(0, -2.5f), 1.2f, THING + 1, alpha);
     }
   }
 
@@ -2005,20 +2699,39 @@ class Simulation {
       s.line(corner(i, size * (0.8f + 0.4f * t)), corner(i, size * (1 + 0.4f * t)), 1, INK, alpha);
   }
 
+  // His own colour, or under his own spell another one for every part of him, which run down along him.
+  // An arm or a leg on his far side is darker. arm: 0 for the left ones and 1 for the right ones.
+  uint8_t ink(int part, int arm = -1) const {
+    if (glow > 0) return shade(part + 64 - (int)(time * 7) % 8);
+    const int depth = clamp(fabsf(turn) * 3.6f, 0, 3);
+    return depth && arm == far() ? INK_FAR + depth - 1 : INK;
+  }
+  int far() const { return turn < -0.2f ? 1 : 0; }
+
+  // On the ground, smaller when he is up in the air
+  void drawShadow(Scene &s) const {
+    if (!onFeet() || !level || seat != STANDING || doing == GET_UP) return;
+    const float wide = (13 - hop * 0.35f) * smooth(settling);
+    const Vec at = ground(center + right * pose.sway, down);
+    if (wide > 1) s.line(at - right * wide, at + right * wide, 1.8f, SHADE, 12);
+  }
+
   void drawFigure(Scene &s) const {
-    // Under his own spell every part of him has another colour, and they run down along him.
-    auto ink = [&](int part) -> uint8_t { return glow > 0 ? shade(part + 64 - (int)(time * 7) % 8) : (uint8_t)INK; };
-    auto limb = [&](Joint a, Joint b) {
-      static const uint8_t PART[JOINTS] = {0, 1, 2, 2, 3, 2, 3, 4, 5, 4, 5};
-      s.line(body[a].p, body[b].p, LIMB_R, ink(PART[b]));
+    const int far = this->far();
+    auto limb = [&](Joint a, Joint b, int part, int arm = -1) { s.line(body[a].p, body[b].p, LIMB_R, ink(part, arm)); };
+    auto leg = [&](int i) {
+      limb(HIP, i ? KNEE_R : KNEE_L, 4, i);
+      limb(i ? KNEE_R : KNEE_L, i ? FOOT_R : FOOT_L, 5, i);
     };
-    limb(HIP, KNEE_L);
-    limb(KNEE_L, FOOT_L);
-    limb(HIP, KNEE_R);
-    limb(KNEE_R, FOOT_R);
-    limb(NECK, HIP);
-    limb(NECK, ELBOW_L);
-    limb(ELBOW_L, HAND_L);
+    auto arm = [&](int i) {
+      limb(NECK, i ? ELBOW_R : ELBOW_L, 2, i);
+      limb(i ? ELBOW_R : ELBOW_L, i ? HAND_R : HAND_L, 3, i);
+      s.dot(body[i ? HAND_R : HAND_L].p, 3.6f, ink(4, i));
+    };
+    arm(far);
+    leg(far);
+    leg(1 - far);
+    limb(NECK, HIP, 2);
 
     const Vec head = body[HEAD].p;
     s.dot(head, HEAD_R, ink(0));
@@ -2027,22 +2740,16 @@ class Simulation {
     y = y * (1 / (length(y) + 0.01f));
     drawFace(s, head, {-y.y, y.x}, y);
 
-    limb(NECK, ELBOW_R);
-    limb(ELBOW_R, HAND_R);
-    s.dot(body[HAND_L].p, 3.6f, ink(4));
+    arm(1 - far);
     if (doing == SHAKE_FIST) {
       // The fist grows as he shakes it out of the screen.
-      const float r = 8.5f + 2.5f * sinf(since * 21);
+      const float r = (8.5f + 2.5f * sinf(since * 21)) * smooth(since * 5);
       const Vec f = body[HAND_R].p;
       s.dot(f, r + 1.6f, BACKGROUND);
-      s.dot(f, r, ink(4));
+      s.dot(f, fmaxf(r, 3.6f), ink(4));
       for (int k = -1; k <= 1; k++)
         s.line(f + toScreen({k * r * 0.45f, r * 0.75f}), f + toScreen({k * r * 0.45f, r * 0.1f}), 0.7f, BACKGROUND);
       drawCurse(s, head);
-    } else {
-      drawToy(s);
-      s.dot(body[side > 0 ? HAND_R : HAND_L].p, 3.6f, ink(4));
-      s.dot(body[HAND_R].p, 3.6f, ink(4));
     }
   }
 
@@ -2071,16 +2778,34 @@ class Simulation {
 
     const bool scared = doing == TUMBLE || doing == FLAIL || doing == FLOAT || thrown >= 0 || flying >= 0;
     const bool angry = doing == SHAKE_FIST;
+    if (asleep()) {
+      for (int e = -1; e <= 1; e += 2) s.line(at(e * 5 + gx - 2, 2), at(e * 5 + gx + 2, 2), 0.9f, INK);
+      s.ring(at(gx, -6), 1.4f + 0.8f * sinf(since * 1.9f), 0.7f, INK);  // he snores
+      const float r = 3 + 2.2f * sinf(since * 1.9f + 0.6f);
+      s.dot(at(gx + 4, -3 + r * 0.6f), r, SKY, 18);
+      s.dot(at(gx + 4 - r * 0.35f, -3 + r), r * 0.2f, WHITE, 26);
+      return;
+    }
+    const float ex = glasses() ? 0.8f : 1;  // his eyes, behind them
     for (int e = -1; e <= 1; e += 2) {
-      if (blink < 0 && !scared) s.line(at(e * 5 + gx - 1.5f, 2 + gy), at(e * 5 + gx + 1.5f, 2 + gy), 0.8f, INK);
-      else s.dot(at(e * 5 + gx, 2 + gy), scared ? 2.6f : 1.8f, INK);
+      if (glasses()) s.ring(at(e * 5 + gx, 2 + gy), 4, 0.6f, THING + 1);
+      if (!scared && !angry && (face == BLISS || face == YAWNS || face == LAUGHS)) {  // shut, and curved up or down
+        const float bow = face == YAWNS ? -0.9f : 1.1f;
+        s.line(at(e * 5 + gx - 2.2f, 2 + gy - bow), at(e * 5 + gx, 2 + gy + bow), 0.8f, INK);
+        s.line(at(e * 5 + gx, 2 + gy + bow), at(e * 5 + gx + 2.2f, 2 + gy - bow), 0.8f, INK);
+      } else if (blink < 0 && !scared) s.line(at(e * 5 + gx - 1.5f, 2 + gy), at(e * 5 + gx + 1.5f, 2 + gy), 0.8f, INK);
+      else s.dot(at(e * 5 + gx, 2 + gy), scared || face == GASPS ? 2.6f : 1.8f * ex, INK);
       if (angry) s.line(at(e * 2, 4.5f), at(e * 8, 8), 1.2f, INK);
     }
     if (angry) {
       s.line(at(-3, -6), at(3, -6), 1.6f + 1.4f * fabsf(sinf(since * 15)), INK);  // shouting
-    } else if (scared) {
+    } else if (scared || face == GASPS) {
       s.dot(at(gx, -6), 3, INK);
       s.dot(at(gx, -6), 1.5f, BACKGROUND);
+    } else if (face == YAWNS) {
+      const float wide = 2.4f + 1.4f * fabsf(sinf(since * 1.8f));
+      s.line(at(gx, -6.6f), at(gx, -5), wide, INK);
+      s.line(at(gx, -6.6f), at(gx, -5), wide - 1.2f, BACKGROUND);
     } else if (splat > 0) {
       for (int k = 0; k < 5; k++) s.dot(at(gx + 5 * cosf(k * 1.257f), -5 + 3.5f * sinf(k * 1.257f)), 3.2f, THING + 6);
     } else if (gumBubble > 0) {
@@ -2089,7 +2814,10 @@ class Simulation {
       s.dot(gumAt() + Vec{-r, -r} * 0.38f, r * 0.18f, WHITE, 26);
     } else if (blowing()) {
       s.ring(at(gx, -6), 1.8f, 0.8f, INK);
-    } else if (gum > 0 && offended == 0) {  // chewing
+    } else if (face == LAUGHS) {
+      s.line(at(gx - 4, -4.3f), at(gx + 4, -4.3f), 0.9f, INK);
+      s.line(at(gx - 2, -6), at(gx + 2, -6), 1.8f, INK);
+    } else if (face == CHEWS || (gum > 0 && offended == 0)) {  // chewing
       const float jaw = sinf(time * 9);
       s.line(at(gx - 2.5f + jaw, -6 + 0.8f * jaw), at(gx + 2.5f + jaw, -6 - 0.6f * jaw), 1.1f + 0.5f * fabsf(jaw), INK);
     } else if (offended > 0 || doing == GET_UP || doing == DUST_OFF) {

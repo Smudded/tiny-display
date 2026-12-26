@@ -56,6 +56,8 @@
       });
     },
 
+    setSignals: ({ dataTerminalReady: dtr, requestToSend: rts }) => call("signals", { dtr, rts }), // only over USB
+
     close: () => call("close"),
   });
 
@@ -74,6 +76,7 @@
     save: (settings) => call("save", JSON.stringify(settings)),
     watching: (on) => call("watching", on),
     wireless: (on) => call("wireless", on),
+    busy: (on) => call("busy", on),
     connected: async () => {}, // Android itself remembers which display opens the app
   };
 })();

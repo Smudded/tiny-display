@@ -17,13 +17,26 @@ that strokes him, so leave him with a twist or RESET.
 RESET restarts the display, so it takes a moment. Do not hold BOOT while pressing RESET or plugging in: the display then
 stays dark, waiting for new firmware, until you press RESET again.
 
+### Updating the display
+
+Both apps bring the display's firmware along. If the display has an older version, they offer to update it, which takes
+under a minute with the display plugged in; it does not work over Bluetooth. The settings, the world and the tree stay,
+though the last two go back to when they were last saved. Below the settings, the same firmware can be installed again.
+
+An update that was interrupted can leave the display dark. Plug it in and the app offers to install the firmware again. If the
+app does not get through to it, hold BOOT while plugging it in, and try once more.
+
+After changing the firmware, raise the number in `firmware/src/version.h` and package the apps again. They only offer a higher
+number as an update. `npm run firmware` in `app/` builds the firmware and puts it into `app/firmware.js`, and packaging does that
+first, so it needs PlatformIO, see [Setup on another machine](#setup-on-another-machine). `app/flash.js` does the rest.
+
 ### Bluetooth
 
 The display can also get its power from elsewhere, and the app then reaches it over Bluetooth: switch on "Use Bluetooth when
 the display is not plugged in here". The first time, the display shows a code of six digits for you to type, so nobody can
 take it over without seeing it. After that the computer or phone connects by itself. USB goes first if both are possible.
 
-It talks with one at a time, so close the app on one device to use it on another. Pictures and the commands below only work over USB,
+It talks with one at a time, so close the app on one device to use it on another. Pictures, updating and the commands below only work over USB,
 and the preview in the app is slower over Bluetooth. If pairing goes wrong, for example after erasing the display, forget "Tiny Display" in the
 Bluetooth settings of the computer or phone and connect again. macOS asks whether the app may use Bluetooth, and asks again
 for every new build, as it is not signed by a known developer. The other end of the connection is `firmware/src/ble.h`.
@@ -34,13 +47,19 @@ capsizes when you overdo it, and rights itself again. Without a choice there is 
 In the maze, hold the display flat, like a tray, and tilt it to roll the marble to the green target. Holes send it back to
 the start, and are only ever in dead ends. Every maze is new.
 
-Left in peace, the stick figure walks about, chews gum, or takes out a toy: a magic wand, soap bubbles, a soccer ball or a
+The stick figure lives in a house: a living room, a dining room, a kitchen and a bedroom beside each other, which the view
+follows him through. There he reads in bed by the lamp, takes naps, watches television, puts his feet up in the recliner,
+dusts and sweeps, and cooks with what is in the refrigerator, which he then eats at the table. He reacts to what is on
+television, and what he has in his hands falls out of them when he does. The sun and the moon pass by the windows. The floor is always the
+side of the display that is down. Tilt it and he falls out of bed. The house is in `firmware/src/stickman_house.h`.
+
+Every few chores he goes out for a minute, where the flying objects are. There he walks about, chews gum, or takes out a toy: a magic wand, soap bubbles, a soccer ball or a
 paddle ball. The wand knows nine spells: fireworks, a rainbow, butterflies, a shock wave, new
 colours for the objects or for himself, a hat, and lifting an object or turning it into another.
 A small dog likes to steal the soccer ball. After a chase it brings the ball back, or keeps it.
 
-The buttons under "Stick figure" in the app have him do any of it right away, or as soon as he is back on his feet.
-They can also throw something at him or trip him. For soccer, the dog and a walk, one side of the display has to be level.
+The buttons under "Stick figure" in the app have him do any of it as soon as he can: he may have to get back on his feet, or
+walk to another room first. They can also throw something at him or trip him. For soccer, the dog and a walk, one side of the display has to be level.
 
 The room is seen from wherever you are: tilt the display to look around in it, and knock on it to switch the lamp. Left
 alone, the view wanders, and the lamp goes out and on again by itself. There are things to find; `firmware/src/room.h`

@@ -1,6 +1,7 @@
 // The window: keeps the form, the settings file and the display in step.
 import { forgetBluetooth } from "./bluetooth.js";
-import { Display, TooOld } from "./display.js";
+import { Display, Silent, TooOld } from "./display.js";
+import { flash } from "./flash.js";
 import { TooLong, marqueeMessage } from "./marquee.js";
 import { PALETTES } from "./palettes.js";
 
@@ -22,6 +23,7 @@ let display = null, sent = {}, previewed = 0;
 let previewAt = -Infinity, previewOf = ""; // when the last preview came, and of which screen
 let pairing = false; // whether the display shows a code that has to be typed
 let usbFails = false; // whether it is plugged in, but cannot be used that way
+let silent = false; // whether it is plugged in, but does not answer
 
 // ---- The form
 
@@ -79,7 +81,8 @@ const problem = () => (settings.screen === "marquee" ? tooLong
   : tooOld.has(settings.screen) ? "the display needs its new firmware for this" : null);
 
 function report(trouble) {
-  const [message, bad] = pairing ? ["Type the code that the display shows", false]
+  const [message, bad] = installed !== null ? [`Updating, keep it plugged in… ${Math.floor(installed * 100)}%`, false]
+    : pairing ? ["Type the code that the display shows", false]
     : trouble ? [`Cannot use the display: ${trouble}`, true]
     : !display ? [wireless.checked ? "Looking for the display, plugged in or near" : "Plug in the display to update it", false]
     : problem() ? [`Not shown: ${problem()}`, true]
@@ -90,6 +93,7 @@ function report(trouble) {
   decorateTricks();
   document.getElementById("boatless").hidden = !(tooOld.has("boat") && settings.liquid_boat);
   plant.disabled = !display || tooOld.has("tree");
+  decorateFirmware();
 }
 
 // ---- The display
@@ -165,9 +169,10 @@ let trick = null; // the button that was pressed last, until the display knows
 
 function decorateTricks() {
   const old = tooOld.has("trick");
-  document.getElementById("trickless").hidden = !old;
+  const lacks = (button) => old || (display && version < (button.dataset.since ?? 0)); // that firmware does not have it
+  document.getElementById("trickless").hidden = !tricks.some(lacks);
   for (const button of tricks) {
-    button.disabled = !display || old || (settings.stickman_objects === 0 && "objects" in button.dataset);
+    button.disabled = !display || lacks(button) || (settings.stickman_objects === 0 && "objects" in button.dataset);
     button.classList.toggle("asked", button === trick);
   }
 }
@@ -252,8 +257,7 @@ smaller.addEventListener("input", (e) => e.stopPropagation());
 
 // What cannot be brought back takes two clicks.
 function askTwice(button, question, go) {
-  const usual = button.textContent;
-  let asking = 0;
+  let usual = button.textContent, asking = 0;
   function ask(on) {
     clearTimeout(asking);
     asking = on ? setTimeout(ask, 5000, false) : 0;
@@ -261,9 +265,16 @@ function askTwice(button, question, go) {
     button.classList.toggle("sure", on);
   }
   button.addEventListener("click", () => {
-    if (asking) go();
-    ask(!asking);
+    const sure = asking !== 0;
+    ask(!sure);
+    if (sure) go();
   });
+  // To give the button another text, which starts it anew.
+  return (text) => {
+    if (text === usual) return;
+    usual = text;
+    ask(false);
+  };
 }
 askTwice(renew, "Click again to end this world", () => { renewing = true; });
 
@@ -278,6 +289,70 @@ async function plantTree() {
   if (!planting) return;
   await display.newTree(settings.tree_pace);
   planting = false;
+}
+
+// ---- The display's firmware
+
+// Made when the app is packaged, so it is not there when trying out the page.
+const firmware = await import("./firmware.js").then((module) => module.default, () => null);
+const firmwarePanel = document.getElementById("firmware"), install = document.getElementById("install");
+const progressBar = document.getElementById("installed");
+let version = null; // what the display has
+let installing = false; // whether it was asked for
+let installed = null; // how much of it is done, while it goes on
+let installFailure = null;
+
+const nameInstall = askTwice(install, "Click again, and keep it plugged in", () => {
+  installing = true;
+  installFailure = null;
+  decorateFirmware();
+});
+
+function decorateFirmware() {
+  firmwarePanel.hidden = !firmware || (!display && !silent && installed === null && !installFailure);
+  if (firmwarePanel.hidden) return;
+  const old = display && version < firmware.version;
+  const [message, action] = installed !== null || installing ? ["Do not unplug the display or close this app until it is done.", "Updating…"]
+    : !display ? [silent || !installFailure
+      ? "What is plugged in does not answer. If it is the display, installing its firmware can repair it. On anything else, this replaces what is there."
+      : "Plug in the display to try again.", "Install the firmware"]
+    : old ? [`There is new firmware for the display, version ${firmware.version}. It has ${version ? `version ${version}` : "an older one"}.`, "Update the display"]
+    : version > firmware.version ? [`The display has firmware version ${version}, which is newer than the version ${firmware.version} in this app.`, `Go back to version ${firmware.version}`]
+    : [`The display has firmware version ${version}, the newest that this app knows.`, "Install it again"];
+  const note = [installFailure && `The update failed: ${installFailure}.`, message, display?.wireless && "This needs the display plugged in here."];
+  const text = note.filter(Boolean).join(" ");
+  const line = document.getElementById("firmwarenote");
+  if (line.textContent !== text) line.textContent = text;
+  nameInstall(action);
+  install.disabled = installed !== null || installing || (display ? display.wireless : !silent);
+  progressBar.hidden = installed === null;
+  progressBar.value = installed ?? 0;
+  // Where it is seen at once if there is something to do, or else out of the way.
+  const place = old || !display ? "beforebegin" : "afterend";
+  if (firmwarePanel.dataset.place !== place) form.insertAdjacentElement(place, firmwarePanel);
+  firmwarePanel.dataset.place = place;
+}
+
+async function installFirmware() {
+  installing = false;
+  installed = 0;
+  await display?.close();
+  display = null;
+  clearPreview();
+  report();
+  await window.app.busy(true);
+  try {
+    await flash(Display.onlyPort, firmware, (part) => {
+      installed = part;
+      report();
+    });
+    silent = false;
+  } catch (e) {
+    installFailure = e.message;
+  } finally {
+    installed = null;
+    await window.app.busy(false);
+  }
 }
 
 // ms, over Bluetooth, where one takes a second or two. Meanwhile the room, which has no time to spare, misses some frames.
@@ -302,7 +377,7 @@ async function showPreview() {
 }
 
 function clearPreview() {
-  preview.getContext("2d").clearRect(0, 0, preview.width, preview.height);
+  preview.width = preview.width; // also undoes how it was turned
   previewOf = ""; // so that the next one comes at once
 }
 
@@ -315,6 +390,7 @@ async function connect() {
     failure = e;
   }
   usbFails = failure !== null;
+  silent = failure instanceof Silent;
   if (found || !wireless.checked || finishing) {
     if (failure) throw failure;
     return found;
@@ -345,9 +421,11 @@ async function run() {
     // Before closing, have the display save the last changes; try again if that goes wrong.
     if (finishing && (saved || problem() || tries++ === 5)) break;
     try {
+      if (installing && !finishing) await installFirmware();
       if (!display) {
         display = await connect();
         if (display) {
+          version = await display.version();
           sent = {};
           tooOld.delete("trick"); // it may be another one, or have been updated
           saved = false;
@@ -375,6 +453,7 @@ async function run() {
       display = null;
       trick = null;
       planting = false; // not some other time, when nobody expects it
+      if (!silent) installing = false;
       saved = false;
       clearPreview();
       await lost?.close();

@@ -11,6 +11,7 @@ const SCREENS = { liquid: 1, stickman: 2, marquee: 3, maze: 4, room: 5, iridesce
 const TRICKS = {
   walk: 1, stretch: 2, fist: 3, gum: 4, bubbles: 5, soccer: 6, paddle: 7, dog: 8, throw: 9, trip: 10,
   lift: 16, turn: 17, paint: 18, hat: 19, fireworks: 20, rainbow: 21, butterflies: 22, nova: 23, glow: 24,
+  read: 25, tv: 26, cook: 27, nap: 28, clean: 29, relax: 30, eat: 31, out: 32,
 };
 const NEWLINE = 10;
 
@@ -30,6 +31,9 @@ const rgb = (color) => [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16))
 // The firmware does not know a command.
 export class TooOld extends Error {}
 
+// Something is plugged in that does not answer: a display without working firmware, or another board.
+export class Silent extends Error {}
+
 export class Display {
   #port; #reader; #writer; #pump;
   #received = new Uint8Array(0);
@@ -43,6 +47,13 @@ export class Display {
       const { usbVendorId, usbProductId } = p.getInfo();
       return usbVendorId === USB_ID.usbVendorId && usbProductId === USB_ID.usbProductId;
     });
+  }
+
+  // The port of the only display that is plugged in, or null.
+  static async onlyPort() {
+    const ports = await Display.#ports();
+    if (ports.length > 1) throw new Error("several devices are plugged in; leave only the display");
+    return ports[0] ?? null;
   }
 
   static pluggedIn = async () => (await Display.#ports()).length > 0;
@@ -100,7 +111,7 @@ export class Display {
         await this.info(this.wireless ? 2000 : 500);
         return;
       } catch (e) {
-        if (this.#failure || attempt === 9) throw new Error("it does not answer; is this the right device?");
+        if (this.#failure || attempt === 9) throw new Silent("it does not answer; is this the right device?");
       }
     }
   }
@@ -160,6 +171,9 @@ export class Display {
       }
     }
   }
+
+  // The version of its firmware, or 0 if that is from before it had one.
+  async version() { return Number((await this.info()).match(/version=(\d+)/)?.[1] ?? 0); }
 
   info(timeout) { return this.#command(INFO, { timeout }); }
   brightness(percent) { return this.#command(BACKLIGHT, { arg: Math.round(percent * 2.55) }); }

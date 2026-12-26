@@ -15,6 +15,7 @@ import android.hardware.usb.UsbManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Base64;
+import android.view.WindowManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
@@ -180,6 +181,16 @@ public class MainActivity extends Activity {
             byte[] bytes = Base64.decode(request.getString("value"), Base64.DEFAULT);
             port.write(bytes, () -> getMainExecutor().execute(() -> tell(reply)));
             return;
+          }
+          case "signals" -> {
+            if (!(port instanceof SerialPort)) throw new IOException("it is not plugged in");
+            JSONObject lines = request.getJSONObject("value");
+            ((SerialPort) port).setSignals(
+                lines.has("dtr") ? lines.getBoolean("dtr") : null, lines.has("rts") ? lines.getBoolean("rts") : null);
+          }
+          case "busy" -> {
+            int awake = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+            getWindow().setFlags(request.getBoolean("value") ? awake : 0, awake);
           }
           case "close" -> {
             if (port == null) break;

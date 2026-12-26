@@ -1,6 +1,6 @@
 // The app: a window for editing, which talks to the display itself (see page.js), and a watch for
 // the display being plugged in.
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, screen, session } = require("electron");
+const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, powerSaveBlocker, screen, session } = require("electron");
 const { execFile } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -9,6 +9,15 @@ const USB_VENDOR = 0x303a, USB_PRODUCT = 0x1001;
 const LOOK_EVERY = 1500; // ms
 
 let window = null, tray = null, quitting = false;
+let awake = null; // set while the display is being updated, during which the window stays open and the computer awake
+
+function setBusy(on) {
+  if (on) awake ??= powerSaveBlocker.start("prevent-app-suspension");
+  else if (awake !== null) {
+    powerSaveBlocker.stop(awake);
+    awake = null;
+  }
+}
 
 // ---- What is kept between runs: the page's settings, and which displays have been connected.
 
@@ -53,13 +62,15 @@ function openWindow() {
   let finishing = false;
   window.on("close", async (e) => {
     e.preventDefault();
-    if (finishing) return;
+    if (awake !== null) quitting = false; // which it was if this came from quitting
+    if (finishing || awake !== null) return;
     finishing = true;
     window.hide();
     const timeout = new Promise((done) => setTimeout(done, 10000));
     await Promise.race([window.webContents.executeJavaScript("finish()").catch(() => {}), timeout]);
     window.destroy();
   });
+  window.webContents.on("render-process-gone", () => setBusy(false));
   window.on("closed", () => {
     window = null;
     if (quitting || !watching()) app.quit();
@@ -191,6 +202,7 @@ if (!app.requestSingleInstanceLock()) {
     if (typeof on === "boolean") setWireless(on);
     return load("app.json", {}).bluetooth?.on === true;
   });
+  ipcMain.handle("busy", (_, on) => setBusy(on));
   ipcMain.handle("chooseBluetooth", ({ sender }) => chooseBluetooth(sender));
   ipcMain.handle("connected", async () => {
     const displays = await findDisplays();

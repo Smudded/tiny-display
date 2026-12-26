@@ -30,7 +30,8 @@ INFO, RAW, ZLIB, BACKLIGHT, LIQUID, SNAPSHOT, STICKMAN, MARQUEE, SPEED, SAVE, SH
 BOATS = ("none", "row", "sail", "cruise", "submarine")  # as in firmware/src/boat.h
 # What the stick figure can be asked to do, as in firmware/src/stickman.h
 TRICKS = dict(walk=1, stretch=2, fist=3, gum=4, bubbles=5, soccer=6, paddle=7, dog=8, throw=9, trip=10, lift=16, turn=17, paint=18,
-              hat=19, fireworks=20, rainbow=21, butterflies=22, nova=23, glow=24)
+              hat=19, fireworks=20, rainbow=21, butterflies=22, nova=23, glow=24,
+              read=25, tv=26, cook=27, nap=28, clean=29, relax=30, eat=31, out=32)
 BLOCK, MAX_MESSAGE = 64, 3_000_000  # as in marquee.h
 USB_ID = (0x303A, 0x1001)  # Espressif USB serial/JTAG
 
