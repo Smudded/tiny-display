@@ -18,6 +18,7 @@
 #include <Arduino.h>
 #include <LovyanGFX.hpp>
 #include <Wire.h>
+#include <esp_freertos_hooks.h>
 #include <esp_rom_crc.h>
 #include <hal/usb_serial_jtag_ll.h>
 #include <rom/miniz.h>
@@ -745,13 +746,12 @@ static void drawFrame() {
     return;
   }
   constexpr int SEND_US = WIDTH * ROWS * 16 / 80;  // at 80 MHz
-  const bool share = front->kind == Show::STICKMAN || front->kind == Show::PET || front->kind == Show::TREE;  // helpTask has work to do
   uint32_t busyUntil = 0;
   int which = 0;
   lcd.startWrite();
   for (int y = 0; y < HEIGHT; y += ROWS, which ^= 1) {
     if (y) render(*front, y, y + ROWS, 1, strips[which]);
-    if (y && share) pauseUntil(busyUntil);
+    if (y) pauseUntil(busyUntil);  // leaves the processor to helpTask, or else lets it cool
     while (lcd.dmaBusy()) {}
     lcd.pushImageDMA(0, y, WIDTH, ROWS, reinterpret_cast<const lgfx::swap565_t *>(strips[which]));
     busyUntil = micros() + SEND_US;
@@ -1243,9 +1243,14 @@ static bool watchButton(Show now) {
   return released < 3;
 }
 
+static std::atomic<uint32_t> idleAt;  // when processor 0 last had nothing to do
+
 static void simulateTask(void *) {
   Show before = Show::HOST;
   for (;;) {
+    // If that never happens for 5 seconds, the watchdog restarts everything. Painting the room while pictures are
+    // sent over Bluetooth can keep it that busy.
+    if ((int32_t)(millis() - idleAt) > 1000) vTaskDelay(2);
     if (newMessage) {
       xSemaphoreTake(frameDrawn, portMAX_DELAY);  // the old message may still be being drawn
       strip.open(messages[message]);
@@ -1342,6 +1347,7 @@ void setup() {
   for (int i = 0; i < ROOM_BUFFERS; i++) roomBuffers[i] = i < 4 ? strips[i / 2] + i % 2 * WIDTH * ROOM_ROWS : shared.room.strips[i - 4];
   xSemaphoreGive(frameDrawn);
   xTaskCreatePinnedToCore(helpTask, "help", 4096, nullptr, 2, &helper, 1);
+  esp_register_freertos_idle_hook_for_cpu([] { return idleAt = millis(), true; }, 0);
   xTaskCreatePinnedToCore(simulateTask, "simulate", 8192, nullptr, 2, &simulator, 0);
   xTaskCreatePinnedToCore(historyTask, "history", 8192, nullptr, 0, &historian, 0);
   // Not 0, where the idle task takes half of the time.

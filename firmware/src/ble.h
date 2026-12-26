@@ -191,6 +191,10 @@ inline bool begin() {
   config.ble_max_act = 2;
   config.normal_adv_size = 10;
   config.ble_adv_dup_filt_max = 1;
+  // Has the radio sleep whenever there is nothing to send or to hear. Otherwise it is on all the time, which made the
+  // chip 86 °C warm.
+  config.sleep_mode = ESP_BT_SLEEP_MODE_1;
+  config.sleep_clock = ESP_BT_SLEEP_CLOCK_MAIN_XTAL;
   if (esp_bt_controller_init(&config) || esp_bt_controller_enable(ESP_BT_MODE_BLE)) return failure = "radio", false;
   if (esp_bluedroid_init() || esp_bluedroid_enable()) return failure = "stack", false;
   esp_ble_gap_register_callback(onGap);
@@ -230,6 +234,20 @@ inline size_t read(uint8_t *out, size_t most) {
   return n;
 }
 
+// The radio sleeps in between, but not while something is being sent or received. Waking up takes time from the
+// processor that also paints the room, which would then miss more frames.
+inline void stayAwake(bool busy) {
+  static uint32_t busyAt = 0;
+  static bool awake = false;
+  if (failure) return;
+  if (busy) busyAt = millis();
+  const bool wanted = busy || (awake && millis() - busyAt < 1000);
+  if (wanted == awake) return;
+  awake = wanted;
+  if (awake) esp_bt_sleep_disable();
+  else esp_bt_sleep_enable();
+}
+
 // Waits for what the stack makes of the last notification. Returns false if it takes too long.
 inline bool judged() {
   for (const uint32_t start = millis(); verdict == PENDING; delay(1))
@@ -240,6 +258,7 @@ inline bool judged() {
 // One notification at a time, as the stack throws away what does not fit into its queue.
 inline void send(const uint8_t *data, size_t len) {
   uint32_t last = millis();
+  stayAwake(true);
   while (len) {
     if (!connected || !subscribed || reading != session || millis() - last > 3000) return;
     const uint16_t n = std::min<size_t>(len, std::min<int>(mtu - 3, LARGEST));
@@ -263,6 +282,7 @@ inline void send(const uint8_t *data, size_t len) {
 
 // Call this now and then.
 inline void look() {
+  stayAwake(available());
 #ifndef BLE_WITHOUT_PAIRING
   if (connected && !trusted && millis() - connectedAt > PAIR_WITHIN) {
     connectedAt = millis();
