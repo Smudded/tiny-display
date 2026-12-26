@@ -19,16 +19,44 @@ stays dark, waiting for new firmware, until you press RESET again.
 
 ### Updating the display
 
-Both apps bring the display's firmware along. If the display has an older version, they offer to update it, which takes
+Both apps bring the display's firmware along, and while they are open they look for newer firmware at
+https://smudded.github.io/tiny-display/. If the display has an older version, they offer to update it, which takes
 under a minute with the display plugged in; it does not work over Bluetooth. The settings, the world and the tree stay,
 though the last two go back to when they were last saved. Below the settings, the same firmware can be installed again.
+Without internet, the apps use the firmware that they brought along.
 
 An update that was interrupted can leave the display dark. Plug it in and the app offers to install the firmware again. If the
 app does not get through to it, hold BOOT while plugging it in, and try once more.
 
-After changing the firmware, raise the number in `firmware/src/version.h` and package the apps again. They only offer a higher
-number as an update. `npm run firmware` in `app/` builds the firmware and puts it into `app/firmware.js`, and packaging does that
-first, so it needs PlatformIO, see [Setup on another machine](#setup-on-another-machine). `app/flash.js` does the rest.
+### Publishing firmware
+
+After changing the firmware, raise `VERSION` in `firmware/src/version.h`, as the apps only offer a higher number as an update. If
+it needs something from the app that older apps lack, also raise `APP` in `app/update.js` and set `NEEDS` to the same. Commit,
+push to `main`, and then:
+
+```sh
+cd app
+npm run publish:firmware
+```
+
+This builds and signs the firmware, puts it on the `gh-pages` branch, which GitHub Pages serves, and tags the commit it was made
+from, such as `firmware-v4`. The apps only take firmware with the right signature, so nobody else can publish any, not even with
+access to the GitHub account. It is `firmware/tools/publish.js`, and `app/update.js` is the other end.
+
+The private key for signing is in the Keychain of the Mac that publishes, and macOS asks each time it is used. Without it, no
+update can reach the apps that are out there, so keep a copy in a password manager. The first command shows it, and the second
+one asks for it, to put it on another Mac:
+
+```sh
+security find-generic-password -a tiny-display -s "Tiny Display firmware key" -w
+security add-generic-password -a tiny-display -s "Tiny Display firmware key" -T "" -w
+```
+
+The public half is in `app/key.js`. To publish from a fork, change the address in `app/update.js` and `app/index.html`, remove
+`app/key.js` and run `npm run firmware:key`.
+
+Packaging the apps also builds the firmware, to bring along; `npm run firmware` only does that part. All of this needs PlatformIO,
+see [Setup on another machine](#setup-on-another-machine). `app/flash.js` puts the firmware on the display.
 
 ### Bluetooth
 
@@ -181,3 +209,7 @@ python3 -m venv .venv
 ```sh
 .venv/bin/pio pkg exec -p tool-esptoolpy -- esptool.py --chip esp32s3 write_flash 0 "$PWD/backup/factory-flash-16MB.bin"
 ```
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). What else is in the compiled firmware is in [firmware/NOTICES.md](firmware/NOTICES.md).

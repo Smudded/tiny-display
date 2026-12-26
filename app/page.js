@@ -4,6 +4,7 @@ import { Display, Silent, TooOld } from "./display.js";
 import { flash } from "./flash.js";
 import { TooLong, marqueeMessage } from "./marquee.js";
 import { PALETTES } from "./palettes.js";
+import { download, latest } from "./update.js";
 
 const SETTLE = 1000; // ms without changes before the display saves them, as that makes it pause
 const NUMERIC = new Set(["speed", "points", "brightness", "rotation", "liquid_level", "liquid_boat", "stickman_objects", "maze_size", "maze_holes", "room_tree", "iridescent_detail", "iridescent_flow", "world_pace", "tree_pace"]);
@@ -293,11 +294,16 @@ async function plantTree() {
 
 // ---- The display's firmware
 
+const LOOK_EVERY = 6 * 3600e3, LOOK_AGAIN = 5 * 60e3; // ms between looks for new firmware, and after one that failed
+
 // Made when the app is packaged, so it is not there when trying out the page.
-const firmware = await import("./firmware.js").then((module) => module.default, () => null);
+const bundled = await import("./firmware.js").then((module) => module.default, () => null);
 const firmwarePanel = document.getElementById("firmware"), install = document.getElementById("install");
 const progressBar = document.getElementById("installed");
+let published = null; // the newest that there is, as far as is known
+let lookAt = 0; // when to look for it again
 let version = null; // what the display has
+let downloading = false;
 let installing = false; // whether it was asked for
 let installed = null; // how much of it is done, while it goes on
 let installFailure = null;
@@ -308,18 +314,35 @@ const nameInstall = askTwice(install, "Click again, and keep it plugged in", () 
   decorateFirmware();
 });
 
+// Does not wait for the answer. Without one there still is what the app brought along.
+function look() {
+  if (performance.now() < lookAt) return;
+  lookAt = performance.now() + LOOK_EVERY;
+  latest().then((found) => { published = found; }, (e) => {
+    lookAt = performance.now() + LOOK_AGAIN;
+    console.warn(`Could not look for new firmware: ${e.message}`);
+  });
+}
+
+// What to install: the published firmware if it is newer than what the app brought along.
+const best = () => (published?.usable && !(bundled?.version >= published.version) ? published : bundled);
+
 function decorateFirmware() {
+  const firmware = best();
   firmwarePanel.hidden = !firmware || (!display && !silent && installed === null && !installFailure);
   if (firmwarePanel.hidden) return;
   const old = display && version < firmware.version;
-  const [message, action] = installed !== null || installing ? ["Do not unplug the display or close this app until it is done.", "Updating…"]
+  const [message, action] = downloading ? ["Downloading the firmware…", "Updating…"]
+    : installed !== null || installing ? ["Do not unplug the display or close this app until it is done.", "Updating…"]
     : !display ? [silent || !installFailure
       ? "What is plugged in does not answer. If it is the display, installing its firmware can repair it. On anything else, this replaces what is there."
       : "Plug in the display to try again.", "Install the firmware"]
     : old ? [`There is new firmware for the display, version ${firmware.version}. It has ${version ? `version ${version}` : "an older one"}.`, "Update the display"]
-    : version > firmware.version ? [`The display has firmware version ${version}, which is newer than the version ${firmware.version} in this app.`, `Go back to version ${firmware.version}`]
-    : [`The display has firmware version ${version}, the newest that this app knows.`, "Install it again"];
-  const note = [installFailure && `The update failed: ${installFailure}.`, message, display?.wireless && "This needs the display plugged in here."];
+    : version > firmware.version ? [`The display has firmware version ${version}, which is newer than version ${firmware.version}, the newest that this app can install.`, `Go back to version ${firmware.version}`]
+    : [`The display has firmware version ${version}, the newest that this app can install.`, "Install it again"];
+  const beyond = display && !installing && published && !published.usable && published.version > version
+    && `Version ${published.version} needs a newer version of this app.`;
+  const note = [installFailure && `The update failed: ${installFailure}.`, message, beyond, display?.wireless && "This needs the display plugged in here."];
   const text = note.filter(Boolean).join(" ");
   const line = document.getElementById("firmwarenote");
   if (line.textContent !== text) line.textContent = text;
@@ -333,8 +356,34 @@ function decorateFirmware() {
   firmwarePanel.dataset.place = place;
 }
 
+async function fetchFirmware() {
+  const wanted = best();
+  if (wanted === bundled) return bundled;
+  downloading = true;
+  report();
+  try {
+    return await download(wanted);
+  } catch (e) {
+    console.warn(`Could not download the firmware: ${e.message}`);
+    // A display that works can wait, but one that does not is better off with what is here.
+    if (!display && bundled) return bundled;
+    throw new Error(`version ${wanted.version} could not be downloaded`);
+  } finally {
+    downloading = false;
+  }
+}
+
 async function installFirmware() {
-  installing = false;
+  let firmware;
+  try {
+    firmware = await fetchFirmware();
+  } catch (e) {
+    installFailure = e.message;
+    return;
+  } finally {
+    installing = false;
+  }
+  if (finishing) return; // the app was closed meanwhile
   installed = 0;
   await display?.close();
   display = null;
@@ -421,6 +470,7 @@ async function run() {
     // Before closing, have the display save the last changes; try again if that goes wrong.
     if (finishing && (saved || problem() || tries++ === 5)) break;
     try {
+      if (!finishing) look();
       if (installing && !finishing) await installFirmware();
       if (!display) {
         display = await connect();

@@ -4,9 +4,12 @@
   "version": "1.0.0",
   "description": "Edit what the tiny USB display shows",
   "private": true,
+  "license": "MIT",
   "main": "main.js",
   "scripts": {
     "firmware": "node ../firmware/tools/bundle.js",
+    "firmware:key": "node ../firmware/tools/new_key.js",
+    "publish:firmware": "node ../firmware/tools/publish.js",
     "start": "electron .",
     "package": "npm run firmware && electron-packager . --out=dist --overwrite --icon=icon.icns --app-bundle-id=local.tiny-display --extend-info=info.plist --ignore='^/dist' && codesign --force --deep --sign - 'dist/Tiny Display-darwin-arm64/Tiny Display.app'",
     "package:android": "npm run firmware && export JAVA_HOME=\"${JAVA_HOME:-/Applications/Android Studio.app/Contents/jbr/Contents/Home}\" ANDROID_HOME=\"${ANDROID_HOME:-$HOME/Library/Android/sdk}\" && ../android/gradlew -p ../android assembleRelease && mkdir -p dist && cp ../android/build/outputs/apk/release/tiny-display-release.apk 'dist/Tiny Display.apk'"
