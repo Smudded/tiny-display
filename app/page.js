@@ -6,12 +6,14 @@ import { TooLong, marqueeMessage } from "./marquee.js";
 import { PALETTES } from "./palettes.js";
 import { download, latest } from "./update.js";
 
+const HOT = 80; // °C inside the chip. It bears more, but by then the air around it is too warm.
 const SETTLE = 1000; // ms without changes before the display saves them, as that makes it pause
 const NUMERIC = new Set(["speed", "points", "brightness", "rotation", "liquid_level", "liquid_boat", "stickman_objects", "maze_size", "maze_holes", "room_tree", "iridescent_detail", "iridescent_flow", "world_pace", "tree_pace"]);
 
 const form = document.getElementById("form");
 const statusLine = document.getElementById("status");
 const preview = document.getElementById("preview");
+const temperatureLine = document.getElementById("temperature");
 const watching = document.getElementById("watching");
 const wireless = document.getElementById("wireless");
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -91,10 +93,19 @@ function report(trouble) {
     : [display.wireless ? "Saving over Bluetooth…" : "Saving, keep it plugged in…", false];
   if (statusLine.textContent !== message) statusLine.textContent = message;
   statusLine.classList.toggle("bad", bad);
+  decorateTemperature();
   decorateTricks();
   document.getElementById("boatless").hidden = !(tooOld.has("boat") && settings.liquid_boat);
   plant.disabled = !display || tooOld.has("tree");
   decorateFirmware();
+}
+
+function decorateTemperature() {
+  const celsius = display?.temperature ?? null, hot = celsius >= HOT;
+  const message = celsius === null ? "" : `The display's chip is at ${Math.round(celsius)} °C (${Math.round(celsius * 1.8 + 32)} °F)`
+    + (hot ? ", which is hot. Give it more air, or lower the brightness." : "");
+  if (temperatureLine.textContent !== message) temperatureLine.textContent = message;
+  temperatureLine.classList.toggle("bad", hot);
 }
 
 // ---- The display

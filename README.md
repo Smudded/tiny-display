@@ -17,6 +17,8 @@ that strokes him, so leave him with a twist or RESET.
 RESET restarts the display, so it takes a moment. Do not hold BOOT while pressing RESET or plugging in: the display then
 stays dark, waiting for new firmware, until you press RESET again.
 
+Below the picture, the app tells how warm it is inside the display's chip, which `tinydisplay.py info` does too.
+
 ### Updating the display
 
 Both apps bring the display's firmware along, and while they are open they look for newer firmware at

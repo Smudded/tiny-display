@@ -330,12 +330,23 @@ static void send(const void *data, size_t len) {
 }
 
 static void reply(const char *fmt, ...) {
-  char buf[900];
+  char buf[1000];
   va_list ap;
   va_start(ap, fmt);
   int len = vsnprintf(buf, sizeof buf, fmt, ap);
   va_end(ap);
   send(buf, len < (int)sizeof buf ? len : sizeof buf - 1);
+}
+
+// How warm it is inside the chip, in degrees Celsius. The app asks for INFO all the time, so do not measure each time.
+static float temperature() {
+  static float celsius = NAN;
+  static uint32_t measuredAt = 0;
+  if (isnan(celsius) || millis() - measuredAt > 2000) {
+    celsius = temperatureRead();
+    measuredAt = millis();
+  }
+  return celsius;
 }
 
 // Slide a 4-byte window until it holds the magic, so any garbage is skipped.
@@ -1412,11 +1423,11 @@ void loop() {
         imu.pull(gx, gy);
       }
       static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee", "maze", "room", "iridescent", "world", "pet", "tree"};
-      reply("TDSP OK %d %d version=%d uptime_ms=%lu showing=%s fps=%.1f late=%u slowest_ms=%.1f work_ms=%.1f draw_ms=%.1f "
+      reply("TDSP OK %d %d version=%d temperature=%.1f uptime_ms=%lu showing=%s fps=%.1f late=%u slowest_ms=%.1f work_ms=%.1f draw_ms=%.1f "
             "imu=%.2f,%.2f,%.2f turn=%.0f,%.0f,%.0f twists=%u presses=%u knocks=%u reset=%d reason=%d saved=%d year=%u year_ms=%.0f map_ms=%.0f erase_ms=%.0f world_saves=%u "
             "heap=%u largest=%u lowest=%u psram=%u stack=%u bluetooth=%s all_frames=%u all_late=%u pet=%s pet_knocks=%u pet_answers=%u "
             "tree_tick=%u tick_ms=%.1f step_ms=%.1f layer_ms=%.1f layers=%.1f tree_saves=%u tree_stack=%u/%u tree_nodes=%d tree_knocks=%u\n",
-            WIDTH, HEIGHT, VERSION, (unsigned long)millis(), NAMES[(int)show],
+            WIDTH, HEIGHT, VERSION, temperature(), (unsigned long)millis(), NAMES[(int)show],
             frames * 1e6f / (micros() - countedFrom), (unsigned)lateFrames, slowestUs / 1000.0f, workUs / 1000.0f,
             drawUs / 1000.0f, imu.x, imu.y, imu.z, imu.turnX, imu.turnY, imu.turnZ,
             (unsigned)twists, (unsigned)presses, (unsigned)parlour.knocks(), wasReset, (int)esp_reset_reason(), isSaved(),

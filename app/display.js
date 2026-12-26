@@ -41,6 +41,7 @@ export class Display {
   #failure = null;
 
   wireless = false;
+  temperature = null; // inside its chip, in degrees Celsius; older firmware does not tell
 
   static async #ports() {
     return (await navigator.serial.getPorts()).filter((p) => {
@@ -175,7 +176,12 @@ export class Display {
   // The version of its firmware, or 0 if that is from before it had one.
   async version() { return Number((await this.info()).match(/version=(\d+)/)?.[1] ?? 0); }
 
-  info(timeout) { return this.#command(INFO, { timeout }); }
+  async info(timeout) {
+    const answer = await this.#command(INFO, { timeout }), temperature = answer.match(/ temperature=(-?[\d.]+)/)?.[1];
+    this.temperature = temperature === undefined ? null : Number(temperature);
+    return answer;
+  }
+
   brightness(percent) { return this.#command(BACKLIGHT, { arg: Math.round(percent * 2.55) }); }
   liquid(color, level) { return this.#command(LIQUID, { arg: KEEP, payload: Uint8Array.of(...rgb(color), level) }); }
   boat(kind) { return this.#command(BOAT, { arg: KEEP, payload: Uint8Array.of(kind) }); } // see firmware/src/boat.h
