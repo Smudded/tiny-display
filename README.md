@@ -10,9 +10,9 @@ straight, a marble maze, a room behind the glass, an iridescent film, a small wo
 The display runs all of this by itself, and comes back with it whenever it gets power, from a computer or a charger.
 
 To change what it shows without a computer, press its BOOT button for the next screen or RESET for the one before. The
-order is marquee, liquid, stick figure, maze, room, iridescent, world, pet, tree. Twisting the display over and back twice, quickly, as if turning a key, also
-moves on to the next. The display remembers the choice, and the app follows it. While the pet is showing, BOOT is a hand
-that strokes him, so leave him with a twist or RESET.
+order is marquee, liquid, stick figure, maze, room, iridescent, world, pet, tree. The display
+remembers the choice, and the app follows it. While the pet is showing, BOOT is a hand
+that strokes him, so leave him with RESET or from the app.
 
 RESET restarts the display, so it takes a moment. Do not hold BOOT while pressing RESET or plugging in: the display then
 stays dark, waiting for new firmware, until you press RESET again.

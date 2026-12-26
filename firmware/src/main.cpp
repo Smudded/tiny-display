@@ -5,9 +5,8 @@
 // figure trying to stand up straight, a marble maze, a room behind the glass, an iridescent film, a
 // small world that makes its own history, a pet made of jelly or a tree on a hill. The host can have this
 // setup saved in flash, and the display then comes back with it whenever it gets power, with or without a
-// host. The BOOT button or a quick double twist of the wrist moves on to the next of these screens, and the
-// RESET button to the one before. Only the pet has the BOOT button to himself: there it is a hand that
-// strokes him.
+// host. The BOOT button moves on to the next of these screens, and the RESET button to the one before.
+// Only the pet has the BOOT button to himself: there it is a hand that strokes him.
 //
 // The host can also use Bluetooth, see ble.h. The packets are the same.
 //
@@ -40,7 +39,6 @@
 #include "stickman.h"
 #include "store.h"
 #include "tree_scene.h"
-#include "twist.h"
 #include "version.h"
 #include "world_scene.h"
 #include "world_store.h"
@@ -178,8 +176,8 @@ static volatile Show show = Show::LIQUID;
 static volatile bool newMessage = false;  // asks simulateTask to switch to messages[message]
 static store::Config config, stored;
 static bool isStored = false;  // whether flash holds what stored says
-static volatile bool twisted = false, pressed = false;  // ask loop() for the next screen
-static uint32_t twists = 0, presses = 0, savePending = 0;
+static volatile bool pressed = false;  // asks loop() for the next screen
+static uint32_t presses = 0, savePending = 0;
 static bool wasReset = false;  // whether the RESET button is why the board started
 // Timing of what the board draws; the counters start over whenever the host asks for them.
 static volatile uint32_t allFrames, allLate;  // since the start
@@ -187,7 +185,6 @@ static volatile uint32_t frames, lateFrames, slowestUs, frameUs, workUs, counted
 static volatile uint32_t drawUs;  // workUs and drawUs are the longest it took to prepare and to draw a frame;
                                   // both must stay below one refresh, 16.9 ms
 static Imu imu;
-static twist::Detector detector;
 // Fast memory is scarce, so all screens use the same. Only simulateTask touches it.
 static constexpr int ROOM_ROWS = room::Canvas::STRIP, ROOM_STRIPS = HEIGHT / ROOM_ROWS, ROOM_BUFFERS = 5;
 struct RoomMemory {
@@ -1273,7 +1270,6 @@ static void simulateTask(void *) {
     // Every frame is on screen for a whole number of refreshes, so step by exactly that.
     // Following the clock instead would make the motion jitter.
     const float dt = (frameUs > 25000 ? 2 : 1) / 59.2f;
-    if (detector.step(dt, imu.turnX, imu.turnY, imu.turnZ)) twisted = true;
     back->kind = now;
     if (now == Show::MARQUEE) stepMarquee(dt);
     else if (now == Show::STICKMAN) stepStickman(dt, gx, gy);
@@ -1389,13 +1385,6 @@ static void showCode() {
 
 void loop() {
   static Header h;
-  if (twisted) {
-    twisted = false;
-    if (show != Show::HOST) {
-      twists++;
-      changeScreen(1);
-    }
-  }
   if (pressed) {
     pressed = false;
     presses++;
@@ -1430,13 +1419,13 @@ void loop() {
       }
       static const char *const NAMES[] = {"host", "liquid", "stickman", "marquee", "maze", "room", "iridescent", "world", "pet", "tree"};
       reply("TDSP OK %d %d version=%d temperature=%.1f uptime_ms=%lu showing=%s fps=%.1f late=%u slowest_ms=%.1f work_ms=%.1f draw_ms=%.1f "
-            "imu=%.2f,%.2f,%.2f turn=%.0f,%.0f,%.0f twists=%u presses=%u knocks=%u reset=%d reason=%d saved=%d year=%u year_ms=%.0f map_ms=%.0f erase_ms=%.0f world_saves=%u "
+            "imu=%.2f,%.2f,%.2f turn=%.0f,%.0f,%.0f presses=%u knocks=%u reset=%d reason=%d saved=%d year=%u year_ms=%.0f map_ms=%.0f erase_ms=%.0f world_saves=%u "
             "heap=%u largest=%u lowest=%u psram=%u stack=%u bluetooth=%s all_frames=%u all_late=%u pet=%s pet_knocks=%u pet_answers=%u "
             "tree_tick=%u tick_ms=%.1f step_ms=%.1f layer_ms=%.1f layers=%.1f tree_saves=%u tree_stack=%u/%u tree_nodes=%d tree_knocks=%u\n",
             WIDTH, HEIGHT, VERSION, temperature(), (unsigned long)millis(), NAMES[(int)show],
             frames * 1e6f / (micros() - countedFrom), (unsigned)lateFrames, slowestUs / 1000.0f, workUs / 1000.0f,
             drawUs / 1000.0f, imu.x, imu.y, imu.z, imu.turnX, imu.turnY, imu.turnZ,
-            (unsigned)twists, (unsigned)presses, (unsigned)parlour.knocks(), wasReset, (int)esp_reset_reason(), isSaved(),
+            (unsigned)presses, (unsigned)parlour.knocks(), wasReset, (int)esp_reset_reason(), isSaved(),
             (unsigned)globe->world.s.year, yearUs / 1000.0f, mapUs / 1000.0f, eraseUs / 1000.0f, (unsigned)worldSaved,
             (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap(), (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getFreePsram(),
             (unsigned)uxTaskGetStackHighWaterMark(historian),

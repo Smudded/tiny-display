@@ -134,12 +134,12 @@ async function send(kind, method, ...args) {
   sent[kind] = call;
 }
 
-// Follow the display when it was twisted on to another screen, now or while it was not connected.
+// Follow the display when its buttons changed the screen, now or while it was not connected.
 // What was chosen here since then goes first.
 async function follow() {
   const s = settings, screen = await display.showing();
   if (!screen || screenChosen || s !== settings) return;
-  sent.screen = JSON.stringify(["show", [screen]]); // no need to tell it, which could undo the next twist
+  sent.screen = JSON.stringify(["show", [screen]]); // no need to tell it, which could undo the next press
   if (screen === s.screen) return;
   form.elements.screen.value = screen;
   formChanged();
@@ -150,7 +150,7 @@ async function configure() {
   const s = settings;
   await send("brightness", "brightness", s.brightness);
   await send("speed", "speed", s.speed);
-  // All of them, as a twist can bring up any.
+  // All of them, as the buttons can bring up any.
   await send("liquid", "liquid", s.liquid_color, s.liquid_level);
   await send("boat", "boat", s.liquid_boat);
   await send("stickman", "stickman", s.stickman_color, s.stickman_objects);

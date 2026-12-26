@@ -217,7 +217,7 @@ export class Display {
   marquee(message) { return this.#command(MARQUEE, { arg: KEEP, payload: message }); }
   show(screen) { return this.#command(SHOW, { arg: SCREENS[screen] }); }
 
-  // The screen it is showing, or null if it shows a picture from another program. A double twist changes it.
+  // The screen it is showing, or null if it shows a picture from another program. The buttons on the display change it.
   async showing() {
     const screen = (await this.info()).match(/showing=(\w+)/)?.[1];
     return screen in SCREENS ? screen : null;
